@@ -6,6 +6,8 @@ Maintenance primarily focuses on **Multi Tools**. Other included utilities and o
 
 This fork preserves credit to the original maintainer and contributors. It is not an official upstream project, but improvements remain available for possible upstream reuse if the original maintainer returns.
 
+For an overview of the available Multi Tools features, see [Multi Tools Features](Multi%20Tools%20Features.md).
+
 ## Original Project
 
 - [Original Repository](https://github.com/PREMIEREHELL/Amulet-Plugins)
