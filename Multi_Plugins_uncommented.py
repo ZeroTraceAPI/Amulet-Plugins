@@ -23522,7 +23522,7 @@ class Tools(wx.Dialog):
         self._set_player_data = wx.Button(self, label='Set Player Data', size=_size)
         self._hard_coded_spawn = wx.Button(self, label='Hard Coded \n Spawn Tool', size=_size)
         self._portals_and_border_walls = wx.Button(self, label='Del Portals, Items\n Border Walls', size=_size)
-        self._player_inventory = wx.Button(self, label='NBT Editor\n For Inventory ', size=_size)
+        self._player_inventory = wx.Button(self, label='NBT Editor\n For Players', size=_size)
         self._entities_data = wx.Button(self, label='NBT Editor \n For Entities', size=_size)
         self._material_counter = wx.Button(self, label='Material Counter', size=_size)
         self._shape_painter = wx.Button(self, label='Shape Painter', size=_size)
@@ -23590,8 +23590,10 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._set_player_data,
-                      text="Set player position, recover achievements, or re-enable\n"
-                           "hardcore mode for Java worlds.",
+                      text="Updates player position, rotation, dimension, and game mode.\n"
+                           "Restores achievements in Bedrock Edition worlds.\n"
+                           "Enables / disables Hardcore in supported Bedrock worlds.\n"
+                           "Includes Hardcore recovery for Java Edition worlds.",
                       font_size=14)
 
         CustomToolTip(self, self._finder_replacer,
@@ -23605,7 +23607,9 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._player_inventory,
-                      text="Edit server or local player inventory and settings.",
+                      text="Views and edits stored player NBT data in Bedrock Edition.\n"
+                           "Select Root in the Data dropdown to access the complete\n"
+                           "player record, including inventories, attributes, and abilities.",
                       font_size=14)
 
         CustomToolTip(self, self._entities_data,
