@@ -3398,10 +3398,8 @@ class IconResources:
                     add_candidate(operations_dir / requested_name)
                     add_candidate(operations_dir / "data" / requested_name)
 
-                # A previously selected explicit path belongs specifically to
-                # the legacy item_atlas.json. Do not reuse it while resolving
-                # item_atlas_128.json or it could masquerade as the optional
-                # high-resolution atlas.
+                # A remembered explicit path belongs only to item_atlas.json.
+                # The optional item_atlas_128.json is resolved independently.
                 if requested_name.lower() == "item_atlas.json":
                     pointer_files = [source_dir / "Multi_TOOLS_item_atlas_path.txt"]
                     if operations_dir is not None:
@@ -3462,7 +3460,7 @@ class IconResources:
                         if dialog.ShowModal() == wx.ID_OK:
                             chosen = Path(dialog.GetPath())
                             if chosen.is_file():
-                                # Remember the explicit choice where possible.
+                                # Retains the explicit choice where possible.
                                 target_pointer = (
                                     operations_dir
                                     / "Multi_TOOLS_item_atlas_path.txt"
@@ -3565,9 +3563,8 @@ class IconResources:
 
             self.data.setdefault("banner", {})
 
-            # The high-resolution atlas is optional. It is deliberately loaded
-            # only from normal local / bundled locations: a remembered explicit
-            # item_atlas.json pointer must never be treated as item_atlas_128.json.
+            # The optional high-resolution atlas loads only from local / bundled locations.
+            # A remembered item_atlas.json pointer is excluded from its resolution.
             highres_path = get_resource_path("data/item_atlas_128.json")
             if highres_path is not None:
                 try:
@@ -3587,7 +3584,7 @@ class IconResources:
                         f"using the legacy atlas only. Error: {e}"
                     )
 
-            # Loads the compatibility atlas first, then overlay only matching IDs
+            # Loads the compatibility atlas first, then overlays only matching IDs
             # from the optional 128 x 128 atlas. Metadata / order remains owned by
             # item_atlas.json so category / range behavior cannot move silently.
             self.load_icon_cache(self.data, self.highres_data)
@@ -3841,7 +3838,7 @@ class IconResources:
                 except Exception:
                     continue
 
-        # Overlay only IDs already known to the compatibility atlas. A malformed
+        # Overlays only IDs already known to the compatibility atlas. A malformed
         # optional file never prevents Multi Tools from starting normally.
         highres_image = load_base64_imagefile(highres_atlas) if isinstance(highres_atlas, dict) else None
         if highres_image is not None and highres_image.IsOk():
@@ -3889,10 +3886,8 @@ class IconResources:
         for item_id in self.items_id:
             legacy = self.legacy_icon_cache.get(item_id)
 
-            # Native popup menus still display a compact 32 x 32 bitmap, but
-            # they should use the same high-resolution master as the Inventory
-            # Editor and Catalog whenever one exists. This preserves native menu
-            # sizing while avoiding a softer legacy-atlas source for 128-backed IDs.
+            # Native popup menus retain compact 32 x 32 bitmaps and use the same
+            # high-resolution masters as the Inventory Editor and Catalog when available.
             menu_source = self.highres_icon_cache.get(item_id)
             if menu_source is None or not menu_source.IsOk():
                 menu_source = legacy
@@ -4078,7 +4073,7 @@ class IconResources:
             fallback = self.scaled_cache.get(bedrock_id, wx.NullBitmap)
             return fallback if fallback and fallback.IsOk() else wx.NullBitmap
 
-        # Quantise only for cache stability, not for the actual visual size.
+        # Quantises only for cache stability, not for the actual visual size.
         scale_key = round(scale, 3)
         cache_key = (bedrock_id, int(logical_size), scale_key)
         cached = self.dpi_scaled_cache.get(cache_key)
@@ -4094,7 +4089,7 @@ class IconResources:
         )
 
         # Non-Windows ports with DPI-independent pixels can use a larger physical
-        # bitmap plus a scale tag. Validate bitmap state around every
+        # bitmap plus a scale tag. Bitmap state is validated around every
         # native bitmap operation.
         can_tag_scale = scale > 1.0 and hasattr(wx.Bitmap, "SetScaleFactor")
         physical_size = int(logical_size)
@@ -4184,8 +4179,8 @@ class IconResources:
         window = self._get_catalog_window()
 
         # A global Catalog owned by a different InventoryEditor can be destroyed
-        # when that editor closes. Recreate it under the active editor instead of
-        # retaining a fragile cross-parent child window.
+        # when that editor closes. It is recreated under the active editor rather
+        # than retained across parent windows.
         if window is not None:
             try:
                 if window.GetParent() is not catalog_parent:
@@ -4554,8 +4549,8 @@ def _inspect_selected_double_container(world, selected_location, dimension, name
     raw = None
     cross_chunk_raw = None
     if dimension == "minecraft:overworld":
-        # Pin every affected record before editing. A paired chest crossing
-        # a chunk boundary requires an atomic two-record database update.
+        # Pins every affected record before editing. A paired chest crossing
+        # a chunk boundary requires coordinated two-record database updates.
         original_records = {}
         try:
             for cx, cz in chunks:
@@ -4625,8 +4620,8 @@ def _selected_container_sync_amulet_cache(world, snapshot):
     if set(records) != coords:
         raise ValueError("The saved container chunk records are incomplete.")
 
-    # The disk writer has already succeeded. These checks affect only the
-    # optional cache mirror; they must never reverse the primary Save result.
+    # The disk write has succeeded. These checks affect only the optional
+    # cache mirror and do not reverse the primary Save result.
     db = wrapper.level_db
     for cx, cz in sorted(coords):
         key = struct.pack("<ii", cx, cz) + b"\x31"
@@ -4671,7 +4666,7 @@ def _selected_container_sync_amulet_cache(world, snapshot):
         updated.nbt.compound["Items"] = copy.deepcopy(saved_items)
         prepared.append((pos, block, entity, updated))
 
-    # Preflight all halves first; if one cannot be mirrored, modify neither.
+    # Preflights both halves before mirroring either.
     applied = []
     try:
         for pos, block, original_entity, updated_entity in prepared:
@@ -4689,7 +4684,7 @@ def _selected_container_sync_amulet_cache(world, snapshot):
                 raise RuntimeError("LevelDB changed during Amulet synchronization.")
     except Exception:
         # Restores only a cache value that is still exactly the value we wrote.
-        # Never discard a concurrently changed Amulet block entity.
+        # Concurrently changed Amulet block entities are preserved.
         for pos, block, original_entity, updated_entity in reversed(applied):
             try:
                 current_block, current_entity = world.get_version_block(
@@ -4861,7 +4856,7 @@ def _save_selected_container_items_direct(world, snapshot, updates):
     root = record.compound
     ident = root.get("id")
     # Amulet can translate Bedrock block-entity IDs (for example Chest versus
-    # minecraft:chest). Validate the native ID against the selected block type,
+    # minecraft:chest). The native ID is validated against the selected block type,
     # while the exact original raw record and translated block snapshot remain pinned.
     native_ids = (_SELECTED_MACHINE_CONTAINERS[name][1]
                   if name in _SELECTED_MACHINE_CONTAINERS else
@@ -4888,8 +4883,8 @@ def _save_selected_container_items_direct(world, snapshot, updates):
             raise ValueError("The raw container has duplicate or invalid item slots.")
         raw_slots[slot] = (item["Name"].py_str, item["Count"].py_int, index)
     # Names may be translated by Amulet when it builds the preview. The pinned
-    # raw LevelDB record is authoritative; require matching occupied slots and
-    # counts without requiring raw item IDs to equal their translated aliases.
+    # raw LevelDB record is authoritative; occupied slots and counts must match,
+    # while raw item IDs may differ from their translated aliases.
     if (set(raw_slots) != set(snapshot["slots"])
             or any(raw_slots[slot][1] != snapshot["slots"][slot][1]
                    for slot in raw_slots)):
@@ -4907,8 +4902,8 @@ def _save_selected_container_items_direct(world, snapshot, updates):
         if slot in updates:
             replacement = updates[slot]
             if replacement is not None:
-                # A count-only edit must preserve the original raw item NBT,
-                # even when Amulet's translated preview normalizes other tags.
+                # A count-only edit preserves the original raw item NBT, even when
+                # Amulet's translated preview normalizes other tags.
                 preview_original = preview_by_slot.get(slot)
                 if preview_original is not None:
                     expected = copy.deepcopy(preview_original)
@@ -5144,7 +5139,7 @@ def _selected_cross_chunk_commit(world, keys, originals, updated):
         raise ValueError("A two-chunk save requires exactly two verified chunk records.")
 
     # The recovery record survives a process crash between two non-atomic puts.
-    # Never overwrite an existing record or silently replay it on a loaded world.
+    # Existing recovery records are preserved and are not silently replayed on a loaded world.
     entries = []
     for coord in sorted(updated):
         original, edited = originals[coord], updated[coord]
@@ -5165,7 +5160,7 @@ def _selected_cross_chunk_commit(world, keys, originals, updated):
             file.flush()
             os.fsync(file.fileno())
     except BaseException:
-        # An incomplete journal is still a warning: leave it for inspection.
+        # An incomplete journal is retained for inspection as a warning.
         raise
     try:
         for coord in sorted(updated):
@@ -5539,7 +5534,7 @@ class InventoryEditor(wx.Frame):
         source = self._active_panel_drag_source()
         if source is not None:
             source._on_drag_parent_capture_lost(event)
-        # Never Skip a capture-lost notification: wx requires it to be handled.
+        # Handles capture-lost notifications without Skip, as required by wx.
 
     def __init__(self, parent, selected_player, keys, title="Inventory Editor"):
         super().__init__(parent, title=title, size=(820, 640), style=_float_on_parent_style())
@@ -5656,8 +5651,8 @@ class InventoryEditor(wx.Frame):
                 max_h = int(display.height * 0.84)
 
             # Preserves the calibrated layout at the supported display scales.
-            # At 1440p / 150%, prefer a tighter frame while still fitting the
-            # actual grid. Never force the client area below its content width.
+            # At 1440p / 150%, the frame is tighter while still fitting the
+            # grid; the client area retains at least its content width.
             if _ui_is_1440p_150(self):
                 if self._main_inventory_ui:
                     pad_w, pad_h = 52, 58
@@ -5678,9 +5673,8 @@ class InventoryEditor(wx.Frame):
             pass
 
     def _on_display_metrics_changed(self, event):
-        # A full control rebuild is unnecessary for normal use because these
-        # editors are reopened after changing Windows scaling. Refit immediately
-        # so resolution / display changes cannot leave a window off-screen.
+        # Normal use does not require a full rebuild because editors reopen
+        # after Windows scaling changes. Refitting keeps windows within the display.
         self._dpi_scale = _ui_dpi_scale(self)
         wx.CallAfter(self._fit_inventory_window)
         if event is not None:
@@ -6117,8 +6111,8 @@ class InventoryEditor(wx.Frame):
                     button.UnbindButtonMenu()
                     button.SetName('SelectedChestButton')
                     button.Bind(wx.EVT_BUTTON, self.preview_selected_container)
-                    button.SetToolTip("Preview a selected chest, copper chest, barrel, or shulker box")
-                    button.button.SetToolTip("Preview a selected chest, copper chest, barrel, or shulker box")
+                    button.SetToolTip("Previews a selected chest, copper chest, barrel, or shulker box")
+                    button.button.SetToolTip("Previews a selected chest, copper chest, barrel, or shulker box")
                     button.SetForegroundColour((0, 255, 0))
                     target_sizer.Add(button, 0, slot_flags, slot_padding)
                 else:
@@ -6311,13 +6305,13 @@ class InventoryEditor(wx.Frame):
 
             for keyword, cfg in CONTAINER_CONFIG.items():
                 if keyword in title:
-                    # Let the content and display-aware fit pass determine frame size.
+                    # Content and display-aware fitting determine the frame size.
                     rows, cols = cfg["grid"]
                     container_gap = _ui_metric(self, 4, 10)
                     # Uses the same stretching grid as the Ender Chest editor.
                     self.grid_sizer = wx.GridSizer(rows, cols, container_gap, container_gap)
 
-                    # Pick the NBT key and slot order
+                    # Selects the NBT key and slot order.
                     key = cfg["key"]
                     range_order = cfg["order"]
 
@@ -6509,8 +6503,8 @@ class SelectedContainerInventoryEditor(InventoryEditor):
             outcome = _selected_container_sync_amulet_cache(
                 self.container_world, self.container_snapshot)
         except Exception as error:
-            # The direct LevelDB write is complete. A cache failure must not
-            # reinterpret that verified primary save as a failed disk write.
+            # The direct LevelDB write is complete. A cache failure does not
+            # change the verified primary save result.
             print(f"Selected container Amulet sync skipped after direct save: "
                   f"{type(error).__name__}: {error}")
             self.SetTitle(f"{self._container_title} / Saved {count} slot(s) / Amulet sync unavailable")
@@ -6540,10 +6534,9 @@ class IconListCtrl(wx.Frame):
         self.item_font = wx.Font(_ui_metric(self, 10, 11), wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
         self.SetFont(self.font)
         # Matches the ImageList cell size to each inserted bitmap's logical size.
-        # Catalog artwork is calibrated separately from the surrounding cell
-        # geometry. Keep the 100% icon modest, add a small midpoint increase,
-        # and give the 225% endpoint enough artwork to remain visually balanced
-        # with the larger native text without changing atlas data.
+        # Catalog artwork is calibrated separately from cell geometry. The 100%
+        # icon remains modest, the midpoint increases slightly, and the 225%
+        # endpoint balances the larger native text without changing atlas data.
         self.icon_size = _ui_metric_three(self, 68, 76, 104)
         self.panel = wx.Panel(self)
         self.list_ctrl = wx.ListCtrl(self.panel, style=wx.LC_ICON)
@@ -6557,13 +6550,11 @@ class IconListCtrl(wx.Frame):
         self.image_list = cached[0] if cached is not None else wx.ImageList(self.icon_size, self.icon_size)
         self.list_ctrl.SetImageList(self.image_list, wx.IMAGE_LIST_NORMAL)
         # Keeps label cells visually consistent as Windows DPI increases. The
-        # ImageList and every bitmap placed in it now use the same calibrated
-        # logical dimensions, so higher-DPI Catalogs get larger artwork without
+        # ImageList and its bitmaps share calibrated logical dimensions without
         # relying on native bitmap-scale metadata.
         self._set_catalog_icon_spacing(
-            # Five columns fit cleanly at all three calibrated displays. The
-            # 1080p endpoint needs slightly narrower cells; 1440p / 150% and
-            # 4K / 225% already had good label room, so keep those nearly intact.
+            # Five columns fit at all three calibrated displays. The 1080p endpoint
+            # uses narrower cells; 1440p / 150% and 4K / 225% retain more label room.
             _ui_metric_three(self, 178, 205, 260),
             _ui_metric_three(self, 142, 150, 185),
         )
@@ -6587,7 +6578,7 @@ class IconListCtrl(wx.Frame):
 
         panel_sizer = wx.BoxSizer(wx.VERTICAL)
         panel_horz = wx.BoxSizer(wx.HORIZONTAL)
-        # Preserves a native-height Filter button and scale the search field
+        # Preserves a native-height Filter button and scales the search field
         # horizontally to retain usable proportions at higher display scaling.
         self.button = wx.Button(self.panel, label="Filter")
         self.filterstring = wx.TextCtrl(self.panel, style=wx.TE_PROCESS_ENTER)
@@ -6651,9 +6642,8 @@ class IconListCtrl(wx.Frame):
 
     def _size_catalog_filter_controls(self, button_width, search_width):
         """Matches Filter / search heights using their font-aware native best size."""
-        # Best-size values are font- and platform-dependent. Recompute them
-        # after applying the Catalog font, then use the larger native height so
-        # the adjacent controls stay aligned without hard-coding a DPI height.
+        # Best-size values depend on font and platform. Recomputing after the
+        # Catalog font is applied aligns both controls at the larger native height.
         for control in (self.button, self.filterstring):
             try:
                 control.InvalidateBestSize()
@@ -7288,7 +7278,7 @@ class BannerSelector(wx.Frame):
         # Initializes the pattern controls
         self.selected_pattern_index = None
         self.layered_selection = []
-        self.base_color_index = 0  # Default to White
+        self.base_color_index = 0  # Defaults to White.
         self.load_images()
         self.display_patterns()
         self.status_bar = self.CreateStatusBar(2)
@@ -7435,7 +7425,7 @@ class BannerSelector(wx.Frame):
         img = img.convert('RGBA')
         data = numpy.array(img)
 
-        # Only modify non-transparent pixels
+        # Modifies only non-transparent pixels.
         mask = data[:, :, 3] > 0
         data[mask, :3] = color  # Sets RGB for non-transparent pixels
         # Preserves the existing alpha channel.
@@ -7991,7 +7981,7 @@ class ItemTools:
         if current_trim and current_trim.py_str in trims_dict.values():
             trim_choice.SetStringSelection(reversed_trims_dict.get(current_trim.py_str, ""))
         else:
-            trim_choice.SetSelection(-1)  # Default to first item if no current value
+            trim_choice.SetSelection(-1)  # Defaults to the first item if no current value exists.
         trim_choice.SetMinSize(wx.Size(panel.FromDIP(290), -1))
         sizer.Add(trim_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
 
@@ -8005,7 +7995,7 @@ class ItemTools:
         if current_material and current_material.py_str in material_dict.values():
             material_choice.SetStringSelection(current_material.py_str)
         else:
-            material_choice.SetSelection(-1)  # Default to first item if no current value
+            material_choice.SetSelection(-1)  # Defaults to the first item if no current value exists.
         material_choice.SetMinSize(wx.Size(panel.FromDIP(290), -1))
         sizer.Add(material_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
 
@@ -8022,7 +8012,7 @@ class ItemTools:
             color_name = reversed_color_dict[current_color.py_int]
             color_choice.SetStringSelection(color_name)  # Sets the color name based on the hex value
         else:
-            color_choice.SetSelection(-1)  # Default to first item if no current value
+            color_choice.SetSelection(-1)  # Defaults to the first item if no current value exists.
         color_choice.SetMinSize(wx.Size(panel.FromDIP(290), -1))
         sizer.Add(color_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
         if not "leather" in _self.GetTheData[1]:
@@ -8208,7 +8198,7 @@ class ItemTools:
         btn_sizer.Add(save_btn, 0, wx.ALL, 5)
         main_sizer.Add(btn_sizer, 0, wx.ALIGN_CENTER)
 
-        # Prefill if existing data
+        # Prefills existing data.
         if firework_data and "Fireworks" in str(firework_data):
             fw = firework_data['tag']["Fireworks"]
             flight_input.SetValue(fw.get("Flight", ByteTag(1)).py_data)
@@ -8479,14 +8469,14 @@ class ItemTools:
                 # Builds the key path
                 keys = editor.keys + [last_key, slot, "tag"]
 
-                # If no tag exists yet, create it with an empty list
+                # Creates an empty list if no tag exists.
                 parent_nbt = self.editor.selected_player[keys[:-1]]
                 if not parent_nbt.get("tag", None):
                     parent_nbt["tag"] = CompoundTag({'Items': ListTag([])})
 
                 tag = parent_nbt["tag"]
 
-                # Finally, open the editor
+                # Opens the editor.
                 container_editor = InventoryEditor(editor, editor.selected_player, keys, title=title)
                 container_editor.Raise()
                 break
@@ -8567,8 +8557,8 @@ class IconButton(wx.Panel):
         self.editor = editor
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self.setup_load_check_button_or_text()
-        # Let wx determine the count field height so text remains centered
-        # at different DPI settings; only its width needs explicit sizing.
+        # wx determines the count field height for centered text at different
+        # DPI settings; only the width is explicitly sized.
         if self._compact_ui:
             if self._main_inventory_ui:
                 count_width = _ui_metric(editor, 60, 82)
@@ -8660,8 +8650,8 @@ class IconButton(wx.Panel):
         except (RuntimeError, AttributeError):
             pass
         if drag is not None:
-            # The native drag captures the mouse, so some buttons may have
-            # missed their normal leave notification. Refresh after EndDrag.
+            # Native drag captures the mouse, so buttons can miss leave notifications.
+            # Refreshing after EndDrag restores their hover state.
             slots = tuple(getattr(self, '_drag_touched_slots', ()))
             self._drag_touched_slots = set()
             wx.CallAfter(self._restore_drag_slot_visuals, slots)
@@ -8681,12 +8671,12 @@ class IconButton(wx.Panel):
             if not button or not button.IsShownOnScreen():
                 return
             if button.GetScreenRect().Contains(wx.GetMousePosition()):
-                return  # Cursor truly hovers over this slot: leave it highlighted.
+                return  # Retains the highlight while the cursor hovers over this slot.
             if button.HasFocus():
                 self.editor.scroll_panel.SetFocus()
             if sys.platform == "win32":
                 # Native MSW buttons can retain hover after a menu or a drag.
-                # Send WM_MOUSELEAVE only when the cursor is really outside.
+                # Sends WM_MOUSELEAVE only when the cursor is outside.
                 ctypes.windll.user32.SendMessageW(
                     ctypes.c_void_p(int(button.GetHandle())), 0x02A3, 0, 0
                 )
@@ -8717,7 +8707,7 @@ class IconButton(wx.Panel):
         if CLIP_BOARD.get('SLOT_SOURCE'):
             key, slot_number = self.Get_slot_map_key()
             CLIP_BOARD['SLOT_TARGET'] = (key, slot_number)
-            # Entering a slot is not a drop. Commit only after button release.
+            # Entering a slot is not a drop; the transfer occurs on button release.
 
         drag_id = DRAG_DATA_SOURCE.get('id')
         if drag_id:
@@ -8973,27 +8963,27 @@ class IconButton(wx.Panel):
                     CLIP_BOARD['COPY'] = item
                     break
 
-        # If nothing matched, don't copy anything
+        # Leaves the clipboard unchanged when no item matches.
     def OnMouseMove(self, event):
         if self.drag_image is not None and event.Dragging() and event.LeftIsDown():
             self._track_drag_pointer()
         event.Skip()
 
     def _on_drag_parent_motion(self, event):
-        # The drag image now captures the editor surface, not the button.
+        # The drag image captures the editor surface, not the button.
         if self.drag_image is not None and wx.GetMouseState().LeftIsDown():
             self._track_drag_pointer()
         event.Skip()
 
     def _on_drag_parent_left_up(self, event):
-        # Route releases to the original click / drag logic even across slots.
+        # Routes releases to the original click / drag logic even across slots.
         if self.drag_image is not None:
             self.on_left_click(event)
         else:
             event.Skip()
 
     def _on_drag_parent_capture_lost(self, event):
-        # If Windows revokes mouse capture, cancel rather than commit.
+        # Cancels the drag without committing when Windows revokes mouse capture.
         if self.drag_image is not None:
             wx.CallAfter(self._cancel_lost_drag_capture)
         # Handles mouse-capture loss without Skip, as required by wx.
@@ -9017,8 +9007,7 @@ class IconButton(wx.Panel):
             event.Skip()
             return
 
-        # A previous drag can lose its mouse-up; end it before starting a new
-        # Windows image-list drag. Otherwise ImageList_BeginDrag can assert.
+        # Ends a previous drag that may have lost its mouse-up before starting another.
         previous = CLIP_BOARD.get('SOURCE_SELF')
         if previous is not None:
             previous._finish_drag_visual()
@@ -9453,7 +9442,7 @@ class IconButton(wx.Panel):
         item_id = bedrock_id
         item_damage = 0
         # The atlas indexes certain Bedrock variants by Damage rather than
-        # a distinct item Name. Decode those keys for every inventory slot.
+        # a distinct item Name. Each inventory slot resolves those keys.
         variant = re.fullmatch(
             r'(arrow|bed|potion|splash_potion|lingering_potion|goat_horn|ominous_bottle):([0-9]+)',
             bedrock_id,
@@ -9494,7 +9483,7 @@ class IconButton(wx.Panel):
                     []
                 )
 
-        # If tag_data (e.g., for books) is provided, use it to replace the default
+        # Supplied tag_data (for example book data) replaces the default.
         if tag_data:
 
             self.tag_data['tag'] = tag_data
@@ -9584,8 +9573,8 @@ class IconButton(wx.Panel):
         """Returns the stable type / material group used before alphabetizing."""
         shape_groups = {'Walls', 'Fences', 'Fence_Gates', 'Stairs', 'Slabs', 'Doors', 'Trapdoors'}
         if subgroup in shape_groups:
-            # Keeps the same broad material families together inside large shape
-            # menus, then alphabetize the names inside each family.
+            # Keeps broad material families together in large shape menus, then
+            # alphabetizes names inside each family.
             if (
                 item_name.startswith(MENU_WOOD_PREFIXES)
                 or item_name in {'fence', 'fence_gate', 'trapdoor'}
@@ -9888,7 +9877,7 @@ class InventoryEditorList(wx.Frame):
         self.player_data = PlayersData(world)
         self.player_list = self.player_data.get_loaded_players_list
 
-        # Point-sized fonts are DPI-aware; do not multiply the size by the display scale.
+        # Point-sized fonts are DPI-aware without additional display scaling.
         self.font = wx.Font(19, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
         self.SetFont(self.font)
         self.SetForegroundColour((0, 255, 0))
@@ -9922,7 +9911,7 @@ class InventoryEditorList(wx.Frame):
         try:
             longest = max(self.player_list, key=len) if self.player_list else "~local_player"
             text_width, text_height = self.list_ctrl.GetTextExtent(longest)
-            # Size against the window's display, not the primary monitor.
+            # Sizes against the window display rather than the primary monitor.
             try:
                 display_index = wx.Display.GetFromWindow(self)
                 if display_index == wx.NOT_FOUND and self.GetParent() is not None:
@@ -9941,7 +9930,7 @@ class InventoryEditorList(wx.Frame):
 
             title_floor = _ui_metric(self, 480, 760)
             text_pad = _ui_metric(self, 170, 260)
-            # Reduce unused width only in the calibrated display modes.
+            # Reduces unused width only in calibrated display modes.
             # Actual text width still determines the minimum needed for names.
             if compact_1080p:
                 title_floor = self.FromDIP(360)
@@ -10017,7 +10006,7 @@ class RemapVillagers(wx.Frame):
         self.list = wx.ListBox(self, style=wx.LB_SINGLE,
                                size=self.FromDIP(wx.Size(510, 230)))
         self.del_all = wx.Button(self, label="delete all village data")
-        self.re_cal = wx.Button(self, label="Rebuild Village Data\n(On Hold)")
+        self.re_cal = wx.Button(self, label="Rebuild Village Data\n(Unavailable)")
         self.re_cal.Enable(False)
         self.re_cal.SetToolTip("Village rebuilding is unavailable. Export and restore of village sync data remain available.")
         self.save_villager = wx.Button(self, label="Export Village\nSync Data")
@@ -11870,7 +11859,7 @@ class SmallEditDialog(wx.Frame):
                     set_string = f"{name} entries {entries}" if name else f"entries {entries}"
                     set_data = (name, tag_type_data(value)) if name else tag_type_data(value)
             else:
-                if isinstance(tipe, ListTag):  # ????????????????????????????????????
+                if isinstance(tipe, ListTag):
                     set_string = f"{name}:{value}" if name else f"{value}"
                     set_data = (name, tag_type_data(value)) if name else tag_type_data(value)
                 else:
@@ -12227,7 +12216,7 @@ class NBTEditor(wx.Panel):
         tree.Bind(wx.EVT_RIGHT_DOWN, self.OnRightDown)
         tree.Bind(wx.EVT_LEFT_DOWN, self.OnLeftDown)
 
-        # These go at the end of __init__
+        # Binds tree drag events.
         tree.Bind(wx.EVT_TREE_BEGIN_RDRAG, self.OnBeginRightDrag)
         tree.Bind(wx.EVT_TREE_BEGIN_DRAG, self.OnBeginLeftDrag)
         tree.Bind(wx.EVT_TREE_END_DRAG, self.OnEndDrag)
@@ -12527,7 +12516,6 @@ class NBTEditor(wx.Panel):
         if not targetparent.IsOk():
             targetparent = self.tree.GetRootItem()
 
-        # One of the following methods of inserting will be called...
         def MoveHere(event):
 
             # Captures the source nodes before moving them.
@@ -13013,8 +13001,8 @@ class Inventory(wx.Frame):
         self.Thaw()
 
     def remove_player(self, _):
-        # Require an explicit OK result before modifying player data. A closed
-        # dialog or Cancel response must not initiate a write / delete.
+        # Requires an explicit OK result before modifying player data. Closing
+        # the dialog or choosing Cancel does not initiate a write / delete.
         selected_player = self._structlist.GetStringSelection()
         if not selected_player:
             wx.MessageBox("Select a player before removing one.",
@@ -13023,8 +13011,8 @@ class Inventory(wx.Frame):
 
         platform = self.world.level_wrapper.platform
         if platform != "bedrock" and selected_player == '~local_player':
-            # Java local-player data lives in level.dat, not a removable
-            # player-data file. Keep the existing prohibition explicit.
+            # Java local-player data lives in level.dat rather than a removable
+            # player-data file, so local-player deletion is prohibited.
             wx.MessageBox("The local player cannot be removed with this tool.",
                           "Remove Player Unavailable", wx.OK | wx.ICON_INFORMATION, self)
             return
@@ -13536,7 +13524,7 @@ class ShapePainter(wx.Frame):
             self._refresh_brush_from_controls()
 
     def _refresh_brush_from_controls(self):
-        # Regenerate at the last valid pointer position without moving or writing blocks.
+        # Regenerates at the last valid pointer position without moving or writing blocks.
         if not self._pause_pointer or not (self._is_enabled or self.click):
             return
         if len(self.point_evt) != 3:
@@ -14035,7 +14023,7 @@ class MaterialCounter(wx.Frame):
         )
 
         self.SetMinSize(self.FromDIP(wx.Size(320, 250)))
-        # Establish the initial text viewport before the first native show / move event.
+        # Establishes the initial text viewport before the first native show / move event.
         self.SetClientSize(self.FromDIP(wx.Size(380, 300)))
         self.Layout()
         self.CentreOnParent()
@@ -14134,8 +14122,8 @@ class ExportImportCostomDialog(wx.Dialog):
         self.list = wx.RadioButton(panel, label='A Entitie .snbt list to world')
         self.nbt_file = wx.RadioButton(panel, label='NBT Structure File')
         self.ms_file = wx.RadioButton(panel, label='Open and Add Entities to MCStructure File')
-        self.ms_file.SetToolTip("This Will go the the location where created and pull the Entities from where they are,"
-                                "NOTE:  They wont get added if they are not there")
+        self.ms_file.SetToolTip("Retrieves entities from the location where they were created. Entities that are no "
+                                "longer there are not added.")
         static_box_sizer.Add(self.list)
         static_box_sizer.Add(self.nbt_file)
         static_box_sizer.Add(self.ms_file)
@@ -14283,7 +14271,7 @@ class BedRock(wx.Panel):
             all_chunks = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
             selected = self.canvas.selection.selection_group.chunk_locations()
             sel_res_text = "Unselected"
-        else:  # Combine Two functions into one
+        else:  # Uses the selected-chunk path.
             all_chunks = self.canvas.selection.selection_group.chunk_locations()
             selected = []
             sel_res_text = "Selected"
@@ -14304,7 +14292,7 @@ class BedRock(wx.Panel):
                     try:
                         if self.level_db.get(key):
                             data = self.level_db.get(key)
-                            for CntB in range(0, len(data), 8):  # the actorprefix keys are every 8 bytes , build a list
+                            for CntB in range(0, len(data), 8):  # Builds a list of eight-byte actor prefixes.
                                 prefixList.append(b'actorprefix' + data[CntB:CntB + 8])
                             pdig_to_delete.append(key)
                     except KeyError as e:
@@ -15109,7 +15097,7 @@ class BedRock(wx.Panel):
         pathto = ""
         fname = "chk_" + str(cx) + "_" + str(cz) + "_" + str(
             dimension.replace(":", "_")) + "_Dont Remove first part.bak"
-        fdlg = wx.FileDialog(self, "Save  Block Data", "", fname, "bakup files(*.bak)|*.*", wx.FD_SAVE)
+        fdlg = wx.FileDialog(self, "Save Block Data", "", fname, "bakup files(*.bak)|*.*", wx.FD_SAVE)
         fdlg.ShowModal()
         pathto = fdlg.GetPath()
         if ".bak" not in pathto:
@@ -15162,7 +15150,6 @@ class BedRock(wx.Panel):
     def uuid_to_storage_key(self, nbt):
         uid = get("UniqueID").value
         uuid = struct.pack('<q', uid)
-        # "converted to Long to see real data"
         acnt, wrldcnt = struct.unpack('<LL', uuid)
         wc = 4294967296 - wrldcnt
         actor_key = (wc, acnt)
@@ -16188,10 +16175,10 @@ class EntitiePlugin(wx.Frame):
         self.operation.include_filter.SetFont(self.font_ex_in)
         self.operation.exclude_filter.SetFont(self.font_ex_in)
         self.operation.exclude_filter.SetToolTip(
-            "Separate values with commas. Do not use Include and Exclude together."
+            "Accepts comma-separated values. Include and Exclude are mutually exclusive."
         )
         self.operation.include_filter.SetToolTip(
-            "Separate values with commas. Do not use Include and Exclude together."
+            "Accepts comma-separated values. Include and Exclude are mutually exclusive."
         )
 
         self.delete_selected = wx.Button(self, label="Delete All Selected")
@@ -16208,23 +16195,23 @@ class EntitiePlugin(wx.Frame):
         self._teleport_check.SetValue(True)
 
         self._get_all_button.SetToolTip(
-            "Get all entities in the dimension and clear any current selections."
+            "Lists all entities in the dimension and clears any current selections."
         )
         self._get_button.SetToolTip(
-            "Get entities within the selected chunk area."
+            "Lists entities within the selected chunk area."
         )
         self._move.SetToolTip(
-            "Prepare the selected entity to move to the coordinates below."
+            "Prepares the selected entity to move to the coordinates below."
         )
         self._copy.SetToolTip(
-            "Prepare a copy of the selected entity at the coordinates below."
+            "Prepares a copy of the selected entity at the coordinates below."
         )
-        self._delete.SetToolTip("Delete the selected entity.")
+        self._delete.SetToolTip("Deletes the selected entity.")
         self.delete_selected.SetToolTip(
-            "Immediately delete entities in selected areas. There is no undo."
+            "Immediately deletes entities in selected areas. There is no undo."
         )
         self.delete_unselected.SetToolTip(
-            "Immediately delete entities outside selected areas. There is no undo."
+            "Immediately deletes entities outside selected areas. There is no undo."
         )
 
         self.delete_unselected.Bind(
@@ -17434,7 +17421,7 @@ class ProcessLevelDB:
     def get_pallets_and_extra(self, raw_sub_chunk):
         block_pal_dat, block_bits, bpv = self.get_blocks(raw_sub_chunk)
 
-        # Unpack the initial block palette data
+        # Unpacks the initial block palette data.
         if bpv < 1:
             pallet_size, pallet_data = 1, block_pal_dat
         else:
@@ -18515,14 +18502,14 @@ class ImageGrid(wx.Panel):
         # Gets grid cell size dynamically
         grid_width, grid_height = self.get_grid_cell_size()
 
-        # Resize the image before adding it to the grid, keeping the img_id intact
+        # Resizes the image before adding it to the grid, preserving the img_id.
         resized_image = self.resize_image_to_fit_grid(image.GetBitmap(), grid_width, grid_height, image.img_id)
 
         # Removes the image from any existing sizer (including the ImageSourcePanel)
         if image.GetContainingSizer() is not None:
             image.GetContainingSizer().Detach(image)
 
-        # Reparent the resized image to the grid's panel
+        # Reparents the resized image to the grid panel.
         resized_image.Reparent(self)
 
         if from_last:
@@ -18551,7 +18538,7 @@ class ImageGrid(wx.Panel):
                     break
 
     def get_grid_cell_size(self):
-        # Dynamically retrieve the size of a single grid cell
+        # Retrieves the grid cell size dynamically.
         grid_size = self.GetSize()
         rows, cols = self.rows, self.cols
         grid_width = grid_size.GetWidth() // cols
@@ -19477,8 +19464,8 @@ class BedrockMapData:
             return [entry.py_str for entry in map_list.py_data]
 
         if key.startswith('cmap_'):
-            # Work out every reference before writing so malformed lists cannot
-            # trigger partial deletion of this custom map's underlying tiles.
+            # Resolves every reference before writing to avoid partial deletion
+            # of the custom map tiles when lists are malformed.
             own_map_keys = referenced_maps(self.custom_map[key])
             other_map_keys = set()
             for other_name, other_nbt in self.custom_map.items():
@@ -19551,7 +19538,7 @@ class BedrockMapData:
     @property
     def get_available_map_key(self):
         # Checks LevelDB, the filtered display cache, and saved custom-map
-        # references. Never reuse an orphaned ID still named by a custom map.
+        # references. Orphaned IDs still named by a custom map remain reserved.
         referenced_keys = set()
         for cmap_nbt in self.custom_map.values():
             entries = cmap_nbt.get('map_list')
@@ -19982,7 +19969,7 @@ class SetFrames(wx.Frame):
         if hasattr(self, 'old_pointer_shape'):
             self.pointer_shape = self.old_pointer_shape
 
-        self.window.Hide()  # Instead of destroying, just hide the window
+        self.window.Hide()  # Hides the window instead of destroying it.
 
     def _on_properties_change(self, event):
         """Handles the block properties change event."""
@@ -20011,8 +19998,8 @@ class SetFrames(wx.Frame):
         self.dlg.SetBlock(data.block_name)
 
     def set_block(self, event):
-        # Point-change events provide the position before the selection box
-        # is updated. An empty selection must not prevent block inspection.
+        # Point-change events provide the position before the selection box is
+        # updated, allowing block inspection even with an empty selection.
         x, y, z = event.point
         cx, cz = block_coords_to_chunk_coords(x, z)
         if self.world.has_chunk(cx, cz, self.canvas.dimension):
@@ -20460,7 +20447,7 @@ class SetFrames(wx.Frame):
     def _boxEast(self, _):
         self._move_box(dx=1)
         for box in self.canvas.selection.selection_group.selection_boxes:
-            xx, yy, zz = box.max_x + 1, box.max_y, box.max_z  # Reflect the updated position
+            xx, yy, zz = box.max_x + 1, box.max_y, box.max_z  # Reflects the updated position.
             self.pointer_shape = [xx, yy, zz]
 
     def _boxWest(self, _):
@@ -20567,9 +20554,8 @@ class FinderReplacer(wx.Frame):
         self.gsizer_but_and_chk.Add(self.set_max_found_input, 0, wx.LEFT, 0)
 
         self.top_layer_two.Add(self.gsizer_but_and_chk, 0, wx.TOP, 0)
-        # These must not be GridSizers. GridSizer gives every row the height
-        # of the multiline editors, which made the tiny label rows consume
-        # large blank areas at high DPI.
+        # BoxSizers keep label rows compact at high DPI. GridSizer would give
+        # every row the height of the multiline editors.
         label_gap = self.FromDIP(3)
         editor_gap = self.FromDIP(5)
         self.SearchFGrid = wx.BoxSizer(wx.VERTICAL)
@@ -20759,8 +20745,8 @@ class FinderReplacer(wx.Frame):
         self.window.SetBackgroundColour(self.GetBackgroundColour())
         pad = self.window.FromDIP(8)
 
-        # Scroll the complete helper on smaller displays without clipping the
-        # block picker or the copy controls. Keep both columns in one layout.
+        # Scrollable helper content keeps the block picker and copy controls
+        # accessible on smaller displays, with both columns in one layout.
         self.helper_scroll = wx.ScrolledWindow(self.window, style=wx.VSCROLL | wx.HSCROLL)
         self.helper_scroll.SetScrollRate(self.window.FromDIP(12), self.window.FromDIP(12))
         outer = wx.BoxSizer(wx.VERTICAL)
@@ -20905,7 +20891,7 @@ class FinderReplacer(wx.Frame):
     def _boxMove(self, direction, v):
         def OnClick(event):
             sgs = []
-            # Define movement operations for each direction
+            # Defines movement operations for each direction.
             move_operations = {
                 'up': lambda xm, ym, zm, xx, yy, zz, v: (
                     (xm, ym + (1 if v == 'm' else 0), zm),
@@ -23520,7 +23506,7 @@ class SelectionOrganizer(wx.Frame):
             self.world.purge()
             self.canvas.renderer.render_world.unload()
             self.canvas.renderer.render_world.enable()
-            result = wx.MessageBox(" All These Chunks Deleted,  Close Chunk Window info list",
+            result = wx.MessageBox("All these chunks were deleted. Close the chunk information window?",
                                    "Information, Question", style=wx.YES_NO | wx.CENTRE,
                                    parent=self.Parent)
             if result == 2:
@@ -24055,40 +24041,34 @@ class Tools(wx.Dialog):
         self._remap_villager_workstations.Bind(wx.EVT_BUTTON, self.remap_villager_workstations)
         self._inventory_editor.Bind(wx.EVT_BUTTON, self.inventory_editor)
         CustomToolTip(self, self._position,
-                      text="Tool for positioning all selections.\n"
-                           "You can stretch and move all selections.\n"
-                           "Create different patterns, like areas to fill in for stairs.",
+                      text="Positions, stretches and moves all selections.\n"
+                           "Supports patterns such as areas to fill in for stairs.",
                       font_size=14)
 
         CustomToolTip(self, self._force_blending,
-                      text="This tool allows you to change the seed\n"
-                           "and force blending of newly generated chunks.\n"
-                           "Works well after using the Selection Organizer tool\n"
-                           "after deleting unselected areas.",
+                      text="Changes the seed and forces blending of newly generated chunks.\n"
+                           "Works well after deleting unselected areas with the Selection Organizer.",
                       font_size=14)
 
         CustomToolTip(self, self._chunk_data,
-                      text="Tool for saving and loading chunks.\n"
-                           "Easily save, load, copy, and move your chunks around.\n"
-                           "Note: The Move button in this tool moves all loaded chunks.\n"
-                           "You can also load only the sub-layers you need.",
+                      text="Saves, loads, copies and moves chunks.\n"
+                           "The Move button moves all loaded chunks.\n"
+                           "Supports loading only selected sub-layers.",
                       font_size=14)
 
         CustomToolTip(self, self._selection_org,
-                      text="Tool for saving your selection locations.\n"
-                           "Also provides the ability to quickly delete all other chunks.",
+                      text="Saves selection locations and allows quick deletion of all other chunks.",
                       font_size=14)
 
         CustomToolTip(self, self._buffer_world,
-                      text="Allows you to create a empty world to speed up loading in amulet.\n"
-                           "You can also make an existing world pull from\n"
-                           "the same version and platform, mirroring the same location.",
+                      text="Allows creation of an empty world to speed up loading in Amulet.\n"
+                           "An existing world can also pull chunks from a world of the same\n"
+                           "version and platform, mirroring the same location.",
                       font_size=14)
 
         CustomToolTip(self, self._hard_coded_spawn,
-                      text="Set or delete hardcoded spawns, and view their\n"
-                           "bounding box locations. Note: you cannot make fortress\n"
-                           "spawns happen in the overworld.",
+                      text="Sets or deletes hardcoded spawns and displays their\n"
+                           "bounding box locations. Fortress spawns are not supported in the Overworld.",
                       font_size=14)
 
         CustomToolTip(self, self._set_player_data,
@@ -24099,13 +24079,13 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._finder_replacer,
-                      text="Find and replace blocks using the text fields.\n"
-                           "Apply changes directly from the editor.\n"
-                           "Use the Helper tool to speed up block listing.",
+                      text="Finds and replaces blocks using the text fields.\n"
+                           "Changes can be applied directly from the editor.\n"
+                           "The Helper tool speeds up block listing.",
                       font_size=14)
 
         CustomToolTip(self, self._portals_and_border_walls,
-                      text="Delete portals, border walls, or items stored in containers.",
+                      text="Deletes portals, border walls or items stored in containers.",
                       font_size=14)
 
         CustomToolTip(self, self._player_inventory,
@@ -24115,43 +24095,43 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._entities_data,
-                      text="Edit, move, and copy mobs. Some features need updating.",
+                      text="Edits, moves and copies mobs. Some operations may have limited support.",
                       font_size=14)
 
         CustomToolTip(self, self._material_counter,
-                      text="Get a list of blocks used within a selection.",
+                      text="Lists blocks used within a selection.",
                       font_size=14)
 
         CustomToolTip(self, self._shape_painter,
-                      text="Paint blocks using the Shape Painter tool. Some functions may be incomplete.",
+                      text="Paints blocks using the Shape Painter tool. Some functions may have limited support.",
                       font_size=14)
 
         CustomToolTip(self, self._random_filler,
-                      text="Fill a selection area with random blocks.\n"
-                           "You can also replace only specific blocks with random ones.",
+                      text="Fills a selection area with random blocks.\n"
+                           "Supports replacing only specific blocks with random ones.",
                       font_size=14)
 
         CustomToolTip(self, self._set_frames,
-                      text="Easily place images or build a map wall on\n"
+                      text="Places images or builds a map wall on\n"
                            "glow item frames or normal item frames.",
                       font_size=14)
 
         CustomToolTip(self, self._reset_vaults,
-                      text="Removes the rewarded players data, so vaults can be reused",
+                      text="Removes rewarded player data so vaults can be reused.",
                       font_size=14)
 
         CustomToolTip(self, self._remap_villager_workstations,
-                      text="Inspect village data, export or restore village sync records,\n"
-                           "and manage villager trades. Village rebuilding is on hold.",
+                      text="Inspects village data, exports or restores village sync records,\n"
+                           "and manages villager trades. Village rebuilding is unavailable.",
                       font_size=14)
 
         CustomToolTip(self, self._inventory_editor,
                       "Inventory Editor only supports the latest version.\n"
-                      "Features a simple UI with support for editing armor trims, fireworks, enchants, and more.\n"
-                      "Left-click menu for block selection, with filtering for large menus.\n"
+                      "Supports editing armor trims, fireworks, enchantments and more.\n"
+                      "The left-click menu selects blocks and filters large menus.\n"
                       "Large menus may take a few seconds to load initially but are fast afterward.\n"
-                      "Edit Bundles, Chests, Shulker Boxes, Barrels, and the Ender Chest Inventory with unlimited nesting.\n"
-                      "Right-click menu allows copy and paste, and access to the editor for supported editable items.",
+                      "Edits Bundles, Chests, Shulker Boxes, Barrels and the Ender Chest Inventory with unlimited nesting.\n"
+                      "The right-click menu supports copy and paste and opens the editor for supported items.",
                       font_size=14)
 
         self._position.SetForegroundColour(color_front)

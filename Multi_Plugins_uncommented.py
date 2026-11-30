@@ -5898,8 +5898,8 @@ class InventoryEditor(wx.Frame):
                     button.UnbindButtonMenu()
                     button.SetName('SelectedChestButton')
                     button.Bind(wx.EVT_BUTTON, self.preview_selected_container)
-                    button.SetToolTip("Preview a selected chest, copper chest, barrel, or shulker box")
-                    button.button.SetToolTip("Preview a selected chest, copper chest, barrel, or shulker box")
+                    button.SetToolTip("Previews a selected chest, copper chest, barrel, or shulker box")
+                    button.button.SetToolTip("Previews a selected chest, copper chest, barrel, or shulker box")
                     button.SetForegroundColour((0, 255, 0))
                     target_sizer.Add(button, 0, slot_flags, slot_padding)
                 else:
@@ -9622,7 +9622,7 @@ class RemapVillagers(wx.Frame):
         self.list = wx.ListBox(self, style=wx.LB_SINGLE,
                                size=self.FromDIP(wx.Size(510, 230)))
         self.del_all = wx.Button(self, label="delete all village data")
-        self.re_cal = wx.Button(self, label="Rebuild Village Data\n(On Hold)")
+        self.re_cal = wx.Button(self, label="Rebuild Village Data\n(Unavailable)")
         self.re_cal.Enable(False)
         self.re_cal.SetToolTip("Village rebuilding is unavailable. Export and restore of village sync data remain available.")
         self.save_villager = wx.Button(self, label="Export Village\nSync Data")
@@ -13711,8 +13711,8 @@ class ExportImportCostomDialog(wx.Dialog):
         self.list = wx.RadioButton(panel, label='A Entitie .snbt list to world')
         self.nbt_file = wx.RadioButton(panel, label='NBT Structure File')
         self.ms_file = wx.RadioButton(panel, label='Open and Add Entities to MCStructure File')
-        self.ms_file.SetToolTip("This Will go the the location where created and pull the Entities from where they are,"
-                                "NOTE:  They wont get added if they are not there")
+        self.ms_file.SetToolTip("Retrieves entities from the location where they were created. Entities that are no "
+                                "longer there are not added.")
         static_box_sizer.Add(self.list)
         static_box_sizer.Add(self.nbt_file)
         static_box_sizer.Add(self.ms_file)
@@ -14686,7 +14686,7 @@ class BedRock(wx.Panel):
         pathto = ""
         fname = "chk_" + str(cx) + "_" + str(cz) + "_" + str(
             dimension.replace(":", "_")) + "_Dont Remove first part.bak"
-        fdlg = wx.FileDialog(self, "Save  Block Data", "", fname, "bakup files(*.bak)|*.*", wx.FD_SAVE)
+        fdlg = wx.FileDialog(self, "Save Block Data", "", fname, "bakup files(*.bak)|*.*", wx.FD_SAVE)
         fdlg.ShowModal()
         pathto = fdlg.GetPath()
         if ".bak" not in pathto:
@@ -15760,10 +15760,10 @@ class EntitiePlugin(wx.Frame):
         self.operation.include_filter.SetFont(self.font_ex_in)
         self.operation.exclude_filter.SetFont(self.font_ex_in)
         self.operation.exclude_filter.SetToolTip(
-            "Separate values with commas. Do not use Include and Exclude together."
+            "Accepts comma-separated values. Include and Exclude are mutually exclusive."
         )
         self.operation.include_filter.SetToolTip(
-            "Separate values with commas. Do not use Include and Exclude together."
+            "Accepts comma-separated values. Include and Exclude are mutually exclusive."
         )
 
         self.delete_selected = wx.Button(self, label="Delete All Selected")
@@ -15780,23 +15780,23 @@ class EntitiePlugin(wx.Frame):
         self._teleport_check.SetValue(True)
 
         self._get_all_button.SetToolTip(
-            "Get all entities in the dimension and clear any current selections."
+            "Lists all entities in the dimension and clears any current selections."
         )
         self._get_button.SetToolTip(
-            "Get entities within the selected chunk area."
+            "Lists entities within the selected chunk area."
         )
         self._move.SetToolTip(
-            "Prepare the selected entity to move to the coordinates below."
+            "Prepares the selected entity to move to the coordinates below."
         )
         self._copy.SetToolTip(
-            "Prepare a copy of the selected entity at the coordinates below."
+            "Prepares a copy of the selected entity at the coordinates below."
         )
-        self._delete.SetToolTip("Delete the selected entity.")
+        self._delete.SetToolTip("Deletes the selected entity.")
         self.delete_selected.SetToolTip(
-            "Immediately delete entities in selected areas. There is no undo."
+            "Immediately deletes entities in selected areas. There is no undo."
         )
         self.delete_unselected.SetToolTip(
-            "Immediately delete entities outside selected areas. There is no undo."
+            "Immediately deletes entities outside selected areas. There is no undo."
         )
 
         self.delete_unselected.Bind(
@@ -23025,7 +23025,7 @@ class SelectionOrganizer(wx.Frame):
             self.world.purge()
             self.canvas.renderer.render_world.unload()
             self.canvas.renderer.render_world.enable()
-            result = wx.MessageBox(" All These Chunks Deleted,  Close Chunk Window info list",
+            result = wx.MessageBox("All these chunks were deleted. Close the chunk information window?",
                                    "Information, Question", style=wx.YES_NO | wx.CENTRE,
                                    parent=self.Parent)
             if result == 2:
@@ -23553,40 +23553,34 @@ class Tools(wx.Dialog):
         self._remap_villager_workstations.Bind(wx.EVT_BUTTON, self.remap_villager_workstations)
         self._inventory_editor.Bind(wx.EVT_BUTTON, self.inventory_editor)
         CustomToolTip(self, self._position,
-                      text="Tool for positioning all selections.\n"
-                           "You can stretch and move all selections.\n"
-                           "Create different patterns, like areas to fill in for stairs.",
+                      text="Positions, stretches and moves all selections.\n"
+                           "Supports patterns such as areas to fill in for stairs.",
                       font_size=14)
 
         CustomToolTip(self, self._force_blending,
-                      text="This tool allows you to change the seed\n"
-                           "and force blending of newly generated chunks.\n"
-                           "Works well after using the Selection Organizer tool\n"
-                           "after deleting unselected areas.",
+                      text="Changes the seed and forces blending of newly generated chunks.\n"
+                           "Works well after deleting unselected areas with the Selection Organizer.",
                       font_size=14)
 
         CustomToolTip(self, self._chunk_data,
-                      text="Tool for saving and loading chunks.\n"
-                           "Easily save, load, copy, and move your chunks around.\n"
-                           "Note: The Move button in this tool moves all loaded chunks.\n"
-                           "You can also load only the sub-layers you need.",
+                      text="Saves, loads, copies and moves chunks.\n"
+                           "The Move button moves all loaded chunks.\n"
+                           "Supports loading only selected sub-layers.",
                       font_size=14)
 
         CustomToolTip(self, self._selection_org,
-                      text="Tool for saving your selection locations.\n"
-                           "Also provides the ability to quickly delete all other chunks.",
+                      text="Saves selection locations and allows quick deletion of all other chunks.",
                       font_size=14)
 
         CustomToolTip(self, self._buffer_world,
-                      text="Allows you to create a empty world to speed up loading in amulet.\n"
-                           "You can also make an existing world pull from\n"
-                           "the same version and platform, mirroring the same location.",
+                      text="Allows creation of an empty world to speed up loading in Amulet.\n"
+                           "An existing world can also pull chunks from a world of the same\n"
+                           "version and platform, mirroring the same location.",
                       font_size=14)
 
         CustomToolTip(self, self._hard_coded_spawn,
-                      text="Set or delete hardcoded spawns, and view their\n"
-                           "bounding box locations. Note: you cannot make fortress\n"
-                           "spawns happen in the overworld.",
+                      text="Sets or deletes hardcoded spawns and displays their\n"
+                           "bounding box locations. Fortress spawns are not supported in the Overworld.",
                       font_size=14)
 
         CustomToolTip(self, self._set_player_data,
@@ -23597,13 +23591,13 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._finder_replacer,
-                      text="Find and replace blocks using the text fields.\n"
-                           "Apply changes directly from the editor.\n"
-                           "Use the Helper tool to speed up block listing.",
+                      text="Finds and replaces blocks using the text fields.\n"
+                           "Changes can be applied directly from the editor.\n"
+                           "The Helper tool speeds up block listing.",
                       font_size=14)
 
         CustomToolTip(self, self._portals_and_border_walls,
-                      text="Delete portals, border walls, or items stored in containers.",
+                      text="Deletes portals, border walls or items stored in containers.",
                       font_size=14)
 
         CustomToolTip(self, self._player_inventory,
@@ -23613,43 +23607,43 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._entities_data,
-                      text="Edit, move, and copy mobs. Some features need updating.",
+                      text="Edits, moves and copies mobs. Some operations may have limited support.",
                       font_size=14)
 
         CustomToolTip(self, self._material_counter,
-                      text="Get a list of blocks used within a selection.",
+                      text="Lists blocks used within a selection.",
                       font_size=14)
 
         CustomToolTip(self, self._shape_painter,
-                      text="Paint blocks using the Shape Painter tool. Some functions may be incomplete.",
+                      text="Paints blocks using the Shape Painter tool. Some functions may have limited support.",
                       font_size=14)
 
         CustomToolTip(self, self._random_filler,
-                      text="Fill a selection area with random blocks.\n"
-                           "You can also replace only specific blocks with random ones.",
+                      text="Fills a selection area with random blocks.\n"
+                           "Supports replacing only specific blocks with random ones.",
                       font_size=14)
 
         CustomToolTip(self, self._set_frames,
-                      text="Easily place images or build a map wall on\n"
+                      text="Places images or builds a map wall on\n"
                            "glow item frames or normal item frames.",
                       font_size=14)
 
         CustomToolTip(self, self._reset_vaults,
-                      text="Removes the rewarded players data, so vaults can be reused",
+                      text="Removes rewarded player data so vaults can be reused.",
                       font_size=14)
 
         CustomToolTip(self, self._remap_villager_workstations,
-                      text="Inspect village data, export or restore village sync records,\n"
-                           "and manage villager trades. Village rebuilding is on hold.",
+                      text="Inspects village data, exports or restores village sync records,\n"
+                           "and manages villager trades. Village rebuilding is unavailable.",
                       font_size=14)
 
         CustomToolTip(self, self._inventory_editor,
                       "Inventory Editor only supports the latest version.\n"
-                      "Features a simple UI with support for editing armor trims, fireworks, enchants, and more.\n"
-                      "Left-click menu for block selection, with filtering for large menus.\n"
+                      "Supports editing armor trims, fireworks, enchantments and more.\n"
+                      "The left-click menu selects blocks and filters large menus.\n"
                       "Large menus may take a few seconds to load initially but are fast afterward.\n"
-                      "Edit Bundles, Chests, Shulker Boxes, Barrels, and the Ender Chest Inventory with unlimited nesting.\n"
-                      "Right-click menu allows copy and paste, and access to the editor for supported editable items.",
+                      "Edits Bundles, Chests, Shulker Boxes, Barrels and the Ender Chest Inventory with unlimited nesting.\n"
+                      "The right-click menu supports copy and paste and opens the editor for supported items.",
                       font_size=14)
 
         self._position.SetForegroundColour(color_front)
