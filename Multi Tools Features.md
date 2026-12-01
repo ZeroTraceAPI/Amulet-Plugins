@@ -7,7 +7,7 @@ Multi Tools extends Amulet Editor with tools for editing Minecraft worlds, inven
 
 ## Inventory and Player Editing
 
-- **Inventory Editor (Bedrock Edition):** Edit player inventories, hotbars, armor, offhand items, and Ender Chests through a visual item catalog. Supports item selection, search, counts, drag and drop, copying, pasting, deletion, and inventory import / export. Empty equipment slots display identifying icons.
+- **Inventory Editor (Bedrock Edition):** Edit player inventories, hotbars, armor, offhand items, and Ender Chests through a visual item catalog. Supports item selection, search, counts, detailed item tooltips, drag and drop, copying, pasting, deletion, and import / export of individual items and inventories. Empty equipment slots display identifying icons.
   - **Item editing:** Customize enchantments, names and lore, armor trims, banner and shield patterns, fireworks, and item NBT. Supported equipment can have its durability adjusted or restored, be made unbreakable, or be changed to another material while retaining its other item data. Items can also be marked to remain after death.
   - **Container editing:** Open supported containers stored within inventories, including nested containers and bundles. Preview selected chests (including double, trapped, and copper chests), barrels, shulker boxes, hoppers, dispensers, droppers, furnaces, brewing stands, and crafters. Direct editing is available for supported Overworld containers without loot tables; other readable containers may be preview-only.
   - **Add-on support:** Load extracted Bedrock add-on packs for supported custom items, textures, and display names.
