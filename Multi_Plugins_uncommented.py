@@ -5562,7 +5562,7 @@ class InventoryEditor(wx.Frame):
             count = getattr(item.get('Count'), 'py_int', default_count) if item else 0
             if item_id and count:
                 name = self.resources.get(item_id, {}).get('display_name', item_id)
-                name = self._item_display_info(name, item, inventory)
+                name = self._item_display_info(name, item)
             else:
                 item_id, name, count, item = '', 'Empty', 0, None
             slots.append((control, item_id, name, count, item))
@@ -5795,44 +5795,78 @@ class InventoryEditor(wx.Frame):
         self._ender_chest_editor = InventoryEditor(self, self.selected_player, [], title='Ender Chest')
         self._ender_chest_editor.Raise()
 
-    def _item_display_info(self, display_name, item, inventory):
-        if not item:
+    def _item_display_info(self, display_name, item):
+        if not isinstance(item, CompoundTag):
             return display_name or "Empty"
+        item_name = getattr(item.get('Name'), 'py_str', '')
+        if not item_name:
+            return "Empty"
+        lines = [display_name if display_name and display_name != "Empty" else item_name, item_name]
+        if lines[0] == lines[1]:
+            lines.pop()
+        tag = item.get('tag')
+        if not isinstance(tag, CompoundTag):
+            tag = CompoundTag({})
 
-        def get_items_info(tag_list):
-            result = ""
-            for i, (name, count) in enumerate(tag_list):
-                name_item = inventory.get(name[10:], {}).get("display_name", "Empty")
-                if i % 8 == 0:
-                    result += f"\n{name_item} {count}   ||  "
-                else:
-                    result += f"{name_item} {count}  ||   "
-            return result
+        def plain_text(value):
+            return re.sub(r'\u00a7[0-9a-ux]', '', getattr(value, 'py_str', ''), flags=re.IGNORECASE)
 
-        bundle = item.get('tag', {}).get('storage_item_component_content')
-        if bundle:
-            tag_list = [(x.get('Name').py_str, x.get('Count').py_int) for x in bundle]
-            display_name += "\n Items:" + get_items_info(tag_list)
-        try:
-            item_list = item.get('tag', {}).get('Items')
-        except (KeyError, IndexError, TypeError):
-            item_list = False
-            print("Container item list could not be read; item details may be incomplete.")
-            pass
-        if item_list:
-            if len(item_list) > 0:
-                try:
-                    tag_list = [(x.get('Name').py_str, x.get('Count').py_int) for x in item_list]
-                    display_name += "\n Items:" + get_items_info(tag_list)
-                except:
-                    pass
-        ench = item.get('tag', {}).get('ench')
-        if ench:
-            display_name += "\n Enchantments:"
-            for x in ench:
-                display_name += f"\n{enchantments[x.get('id').py_int]} {x.get('lvl').py_int}"
+        display = tag.get('display')
+        if isinstance(display, CompoundTag):
+            custom_name = plain_text(display.get('Name'))
+            if custom_name and custom_name != lines[0]:
+                lines.append(f"Custom name: {custom_name}")
+            lore = display.get('Lore')
+            if isinstance(lore, ListTag):
+                for entry in lore:
+                    text = plain_text(entry)
+                    if text:
+                        lines.append(text)
 
-        return display_name or "Empty"
+        ench = tag.get('ench')
+        if isinstance(ench, ListTag):
+            entries = []
+            for entry in ench:
+                if not isinstance(entry, CompoundTag):
+                    continue
+                ench_id = getattr(entry.get('id'), 'py_int', None)
+                level = getattr(entry.get('lvl'), 'py_int', None)
+                if ench_id is not None and level is not None:
+                    name = enchantments.get(ench_id, f"Unknown enchantment (ID {ench_id})")
+                    entries.append(f"{name} {level}")
+            if entries:
+                lines.extend(["Enchantments:", *entries])
+
+        damage = getattr(tag.get('Damage'), 'py_int', None)
+        if _item_has_durability(item, self.resources) or damage not in (None, 0):
+            if damage is not None or 'Damage' not in tag:
+                lines.append(f"Damage: {damage if damage is not None else 0} (0 = full durability)")
+        repair_cost = getattr(tag.get('RepairCost'), 'py_int', None)
+        if repair_cost:
+            lines.append(f"Repair cost: {repair_cost}")
+        if getattr(tag.get('Unbreakable'), 'py_int', 0):
+            lines.append("Unbreakable")
+        if tag.get('minecraft:keep_on_death', False):
+            lines.append("Keeps after death")
+
+        for key in ('storage_item_component_content', 'Items'):
+            contents = tag.get(key)
+            if not isinstance(contents, ListTag):
+                continue
+            entries = []
+            for entry in contents:
+                if not isinstance(entry, CompoundTag) or not isinstance(entry.get('Name'), StringTag):
+                    continue
+                count = getattr(entry.get('Count'), 'py_int', 0)
+                if not entry['Name'].py_str or not count:
+                    continue
+                item_id = _inventory_atlas_item_id(entry, self.resources.get_json_data)
+                name = self.resources.get(item_id, {}).get('display_name') or item_id
+                entries.append(f"{name} x{count}")
+            if entries:
+                lines.append("Items:")
+                lines.extend(" / ".join(entries[i:i + 3]) for i in range(0, len(entries), 3))
+        return "\n".join(lines)
 
     def populate_grid(self):
         self.grid_sizer.Clear(delete_windows=False)
@@ -5938,7 +5972,7 @@ class InventoryEditor(wx.Frame):
                 item = self.inventory.get('Armor', [None] * 4)[i]
                 item_name = ((item["Name"].py_str[10:] if item["Name"].py_str.startswith("minecraft:") else item["Name"].py_str) if item and "Name" in item else '')
                 display_name = self.resources.get(item_name, {}).get("display_name", "Empty")
-                display_name = self._item_display_info(display_name, item, self.inventory)
+                display_name = self._item_display_info(display_name, item)
                 count = item.get("Count", 1) if item else 0
                 icon_bitmap = self.resources.get_scaled_cache.get(item_name, wx.NullBitmap)
 
@@ -5954,7 +5988,7 @@ class InventoryEditor(wx.Frame):
             offhand_item = next((item for item in self.inventory.get('Offhand', [])), None)
             item_name = _inventory_atlas_item_id(offhand_item, self.resources.get_json_data)
             display_name = self.resources.get(item_name, {}).get("display_name", "Empty")
-            display_name = self._item_display_info(display_name, offhand_item, self.inventory)
+            display_name = self._item_display_info(display_name, offhand_item)
             count = offhand_item.get("Count", 1) if offhand_item else 0
             icon_bitmap = self.resources.get_scaled_cache.get(item_name)
             offhand_button = IconButton(self.scroll_panel, item_name, display_name, count, icon_bitmap, 0, self, empty_slot_icon_id='empty_armor_slot_shield')
@@ -5967,7 +6001,7 @@ class InventoryEditor(wx.Frame):
                 item = next((i for i in self.inventory.get('Inventory', []) if i.get("Slot").py_int == slot), None)
                 item_name = processes_item_iter_next(item)
                 display_name = self.resources.get(item_name, {}).get("display_name", item_name)
-                display_name = self._item_display_info(display_name, item, self.inventory)
+                display_name = self._item_display_info(display_name, item)
                 count = item.get("Count", 1) if item else 0
                 icon_bitmap = self.resources.get_scaled_cache.get(item_name)
                 button = IconButton(self.scroll_panel, item_name, display_name, count, icon_bitmap, slot, self)
@@ -5991,7 +6025,7 @@ class InventoryEditor(wx.Frame):
                 item = next((i for i in self.inventory.get('Inventory', []) if i.get("Slot").py_int == slot), None)
                 item_name = processes_item_iter_next(item)
                 display_name = self.resources.get(item_name, {}).get("display_name", item_name)
-                display_name = self._item_display_info(display_name, item, self.inventory)
+                display_name = self._item_display_info(display_name, item)
                 count = item.get("Count", 1) if item else 0
                 icon_bitmap = self.resources.get_scaled_cache.get(item_name)
                 button = IconButton(self.scroll_panel, item_name, display_name, count, icon_bitmap, slot, self)
@@ -6109,7 +6143,7 @@ class InventoryEditor(wx.Frame):
 
                 item_name = processes_item_iter_next(item)
                 display_name = self.resources.get(item_name, {}).get("display_name", "Empty")
-                display_name = self._item_display_info(display_name, item, self.inventory)
+                display_name = self._item_display_info(display_name, item)
 
                 if not item:
                     display_name = "Empty"
@@ -8446,6 +8480,25 @@ class IconButton(wx.Panel):
             pass
         event.Skip()
 
+    def _refresh_item_tooltip(self):
+        if not self.slot_map_key:
+            return
+        if self.button.GetName() == 'Empty':
+            return
+        key, slot = self.Get_slot_map_key()
+        items = self.editor.inventory.get(key)
+        if not isinstance(items, ListTag):
+            return
+        path = self.editor.keys + [key]
+        index = _inventory_item_index(items, slot, path)
+        item = items[index] if index is not None else None
+        item_id = (_inventory_atlas_item_id(item, self.editor.resources.get_json_data)
+                   if isinstance(item, CompoundTag) and isinstance(item.get('Name'), StringTag) else '')
+        name = self.editor.resources.get(item_id, {}).get('display_name') or item_id
+        text = self.editor._item_display_info(name, item)
+        if self.button.GetToolTipText() != text:
+            self.button.SetToolTip(text)
+
     def on_hover_enter(self, event):
         self.panel_leave = False
         source = CLIP_BOARD.get('SOURCE_SELF')
@@ -8461,6 +8514,8 @@ class IconButton(wx.Panel):
             self.on_menu_item_selected(event, drag_id)
             if not ctrl_down:
                 DRAG_DATA_SOURCE.pop('id', None)
+        if not (source is not None and source.drag_image is not None):
+            self._refresh_item_tooltip()
         event.Skip()
 
     def complete_drag(self, event):
@@ -8665,7 +8720,7 @@ class IconButton(wx.Panel):
                 item_id = _inventory_atlas_item_id(item, control.editor.resources.get_json_data)
                 if item_id and control.GetValue().py_int > 0:
                     name = control.editor.resources.get(item_id, {}).get('display_name', item_id)
-                    name = control.editor._item_display_info(name, item, control.editor.inventory)
+                    name = control.editor._item_display_info(name, item)
                     control.SetLabelText(item_id)
                     control.SetTagData(item)
                     control.button.SetName(item_id)
