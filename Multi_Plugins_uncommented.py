@@ -5328,6 +5328,16 @@ class SelectedContainerPreview(wx.Frame):
 
 
 class InventoryEditor(wx.Frame):
+    _ender_chest_scope = ("Ender Chest", ('EnderChestInventory',))
+    _contents_file_key = 'MultiToolsInventoryContents'
+    _contents_scopes = (
+        ("Inventory Contents", ('Inventory', 'Armor', 'Offhand', 'EnderChestInventory')),
+        ("Inventory and Hotbar", ('Inventory',)),
+        _ender_chest_scope,
+    )
+    _equipment_slots = {'Armor': 4, 'Offhand': 1}
+    _storage_slots = {'Inventory': 36, 'EnderChestInventory': 27}
+
     def _active_panel_drag_source(self):
         source = getattr(self, '_inventory_drag_source', None)
         if (source is not None
@@ -5396,11 +5406,7 @@ class InventoryEditor(wx.Frame):
         menubar = wx.MenuBar()
         file_menu = wx.Menu()
 
-        file_menu.Append(wx.ID_OPEN, "Import Inventory\tCtrl+O", "Loads inventory data into memory")
-        self.Bind(wx.EVT_MENU, self.on_open, id=wx.ID_OPEN)
-
-        file_menu.Append(wx.ID_SAVE, "Export Inventory\tCtrl+S", "Exports inventory data")
-        self.Bind(wx.EVT_MENU, self.on_save, id=wx.ID_SAVE)
+        self._append_transfer_menus(file_menu)
 
         self.items_id = wx.NewIdRef()
         file_menu.Append(self.items_id, "Items Menu\tCtrl+I", "Shows available items")
@@ -5426,6 +5432,7 @@ class InventoryEditor(wx.Frame):
 
         accel_tbl = wx.AcceleratorTable([
             (wx.ACCEL_CTRL, ord('O'), wx.ID_OPEN),
+            (wx.ACCEL_CTRL, ord('S'), wx.ID_SAVE),
             (wx.ACCEL_CTRL, ord('I'), self.items_id),
             (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('C'), self.clear_id),
         ])
@@ -5457,6 +5464,34 @@ class InventoryEditor(wx.Frame):
                     and not window.IsBeingDeleted()):
                 yield window
 
+    def _append_transfer_menus(self, menu):
+        scope = self._default_transfer_scope()
+        for action, handler, menu_id, shortcut in (
+                ("Import", self.on_open, wx.ID_OPEN, "Ctrl+O"),
+                ("Export", self.on_save, wx.ID_SAVE, "Ctrl+S")):
+            target = wx.Menu() if self._main_inventory_ui else menu
+            target.Append(menu_id, f"{self._transfer_title(action, scope)}...\t{shortcut}")
+            self.Bind(wx.EVT_MENU, handler, id=menu_id)
+            if target is menu:
+                continue
+            target.AppendSeparator()
+            for choice in self._contents_scopes:
+                item = target.Append(wx.ID_ANY, f"{action} {choice[0]}...")
+                self.Bind(wx.EVT_MENU, lambda event, handler=handler, choice=choice: handler(event, choice), item)
+            menu.AppendSubMenu(target, action)
+
+    def _default_transfer_scope(self):
+        if not self.keys and self.GetTitle() == "Ender Chest":
+            return self._ender_chest_scope
+        return None
+
+    def _transfer_title(self, action, scope=None):
+        if scope:
+            return f"{action} {scope[0]}"
+        if isinstance(self.selected_player, SelectedContainerStaging):
+            return f"{action} Container Inventory"
+        return f"{action} Player Inventory and Data"
+
     def _capture_inventory_undo(self, *paths):
         self._record_focused_count_edit()
         paths = dict.fromkeys(map(tuple, paths))
@@ -5472,8 +5507,13 @@ class InventoryEditor(wx.Frame):
         return data, counts
 
     def _inventory_snapshots(self, paths):
-        return {path: self._inventory_snapshot_bytes(self._inventory_data_at(self.selected_player, path))
-                for path in paths}
+        player = self.selected_player
+        snapshots = {}
+        for path in paths:
+
+            nbt = player[[]].get(path[0]) if len(path) == 1 else self._inventory_data_at(player, path)
+            snapshots[path] = self._inventory_snapshot_bytes(nbt) if nbt is not None else None
+        return snapshots
 
     @staticmethod
     def _inventory_snapshot_bytes(nbt):
@@ -5536,20 +5576,28 @@ class InventoryEditor(wx.Frame):
                 opposite.append((current_data, current_counts))
                 return
 
-    def _restore_inventory_snapshot(self, data):
+    def _restore_inventory_snapshot(self, data, replacing_contents=False):
         player = self.selected_player
         views = [(editor, [(key, slot, control, editor._displayed_slot_item(key, slot))
                            for (key, slot), control in editor.slot_map.items()])
                  for editor in self._inventory_editors()]
         restored_lists = []
         for path, snapshot in data.items():
+            if snapshot is None:
+                restored_lists.append((player[[]], path[0], None))
+                continue
             previous = load(snapshot, compressed=False, little_endian=True,
                             string_decoder=utf8_escape_decoder).tag
             if not path:
                 player.update(previous)
                 continue
             owner = self._inventory_data_at(player, path[:-1])
-            current = owner[path[-1]]
+            current = owner.get(path[-1])
+            if replacing_contents and current is not None and self._inventory_snapshot_bytes(current) == snapshot:
+                continue
+            if not isinstance(current, ListTag) or not isinstance(previous, ListTag):
+                restored_lists.append((owner, path[-1], previous))
+                continue
 
             reused = set()
             fixed_equipment = len(path) == 1 and path[0] in ('Armor', 'Offhand')
@@ -5566,20 +5614,27 @@ class InventoryEditor(wx.Frame):
                         reused.add(match)
             restored_lists.append((owner, path[-1], previous))
         for owner, key, previous in restored_lists:
-            owner[key] = previous
+            if previous is None:
+                owner.pop(key, None)
+            else:
+                owner[key] = previous
 
 
         item_windows = wx.GetTopLevelWindows()
         for editor, previous_slots in views:
             if not editor or editor.IsBeingDeleted():
                 continue
+            if replacing_contents and editor.keys and (editor.keys[0],) not in data:
+                continue
             try:
                 inventory = self._inventory_data_at(player, editor.keys)
             except (KeyError, IndexError, TypeError):
                 editor.Close()
                 continue
-            if not isinstance(inventory, CompoundTag) or (editor.keys and any(
-                    not isinstance(inventory.get(key), ListTag) for key, *_ in previous_slots)):
+            if (not isinstance(inventory, CompoundTag)
+                    or (replacing_contents and editor.keys and editor.inventory is not inventory)
+                    or any(not isinstance(inventory.get(key), ListTag)
+                           for key, *_ in previous_slots if editor.keys or key == 'EnderChestInventory')):
                 editor.Close()
                 continue
             editor.inventory = inventory
@@ -5587,11 +5642,12 @@ class InventoryEditor(wx.Frame):
             for key, slot, control, old_item in previous_slots:
                 item = editor._displayed_slot_item(key, slot)
                 slot_path = (*editor.keys, key, slot)
-                if item is not old_item:
-                    if old_item is not None:
-                        for window in item_windows:
-                            if window and window.GetParent() is control:
-                                window.Close()
+                if item is not old_item and old_item is not None:
+                    for window in item_windows:
+                        if window and window.GetParent() is control:
+                            window.Close()
+                if item is not old_item or (replacing_contents and any(
+                        slot_path[:len(path)] == path for path in data)):
                     slots.append(editor._inventory_slot_display(control, item))
                 elif any(path[:len(slot_path)] == slot_path for path in data):
                     control._refresh_item_tooltip()
@@ -5656,10 +5712,12 @@ class InventoryEditor(wx.Frame):
         if event is not None:
             event.Skip()
 
-    def on_open(self, event):
-        with wx.FileDialog(self, "Open NBT file", wildcard="NBT files (*.nbt)|*.nbt",
+    def on_open(self, event, scope=None):
+        scope = scope or self._default_transfer_scope()
+        title = self._transfer_title("Import", scope)
+        with wx.FileDialog(self, title, wildcard="NBT files (*.nbt)|*.nbt",
                            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as file_dialog:
-            if file_dialog.ShowModal() == wx.ID_CANCEL:
+            if file_dialog.ShowModal() != wx.ID_OK:
                 return
             pathname = file_dialog.GetPath()
 
@@ -5668,7 +5726,15 @@ class InventoryEditor(wx.Frame):
                               string_decoder=utf8_escape_decoder).compound
         except Exception as error:
             wx.MessageBox(f"Could not read the inventory file. It may be damaged, inaccessible, or in an unsupported format.\n\nDetails: {error}",
-                          "Import Inventory", wx.OK | wx.ICON_ERROR, self)
+                          title, wx.OK | wx.ICON_ERROR, self)
+            return
+
+        if scope:
+            self._import_player_contents(loaded_nbt, scope, title)
+            return
+        if self._contents_file_key in loaded_nbt:
+            wx.MessageBox("This file contains only items. Use an inventory contents import option in the player's Inventory Editor.",
+                          title, wx.OK | wx.ICON_INFORMATION, self)
             return
 
         try:
@@ -5693,7 +5759,7 @@ class InventoryEditor(wx.Frame):
                 elif container_data:
                     message = ("This file appears to contain a container inventory and lacks the required player inventory data. "
                                "Importing container inventories into player inventories is not currently supported.")
-            wx.MessageBox(f"{message}\n\nDetails: {error}", "Import Inventory",
+            wx.MessageBox(f"{message}\n\nDetails: {error}", title,
                           wx.OK | wx.ICON_ERROR, self)
             return
 
@@ -5703,6 +5769,90 @@ class InventoryEditor(wx.Frame):
             editor._refresh_imported_slots(inventory, slots)
         self._record_inventory_undo(undo)
         print(f"Imported inventory into memory: {pathname}")
+
+    def _player_contents(self, record, keys, allow_missing=False):
+        if not isinstance(record, CompoundTag):
+            raise ValueError("The file does not contain player inventory contents.")
+        contents = CompoundTag()
+        for key in keys:
+            items = record.get(key)
+            if items is None and allow_missing:
+                items = ListTag()
+            if not isinstance(items, ListTag):
+                raise ValueError(f"The data is missing a valid {key} item list.")
+            fixed = self._equipment_slots.get(key)
+            if fixed and not items:
+                items = ListTag([CompoundTag({
+                    'Name': StringTag(''), 'Count': ByteTag(0), 'Damage': ShortTag(0)
+                }) for _ in range(fixed)])
+            if fixed and len(items) != fixed:
+                raise ValueError(f"The {key} list must contain {fixed} equipment slots.")
+            slots = set()
+            for item in items:
+                if not isinstance(item, CompoundTag):
+                    raise ValueError(f"The {key} list contains invalid item data.")
+                if fixed:
+                    continue
+                slot = getattr(item.get('Slot'), 'py_int', None)
+                if type(slot) is not int or not 0 <= slot < self._storage_slots[key] or slot in slots:
+                    raise ValueError(f"The {key} list contains an invalid or duplicate slot.")
+                slots.add(slot)
+            contents[key] = copy.deepcopy(items)
+        return contents
+
+    def _import_player_contents(self, record, scope, title):
+        label, keys = scope
+        try:
+            contents = self._player_contents(record.get(self._contents_file_key, record), keys)
+            replacements = {(key,): self._inventory_snapshot_bytes(items) for key, items in contents.items()}
+        except Exception as error:
+            wx.MessageBox(f"Could not import the selected contents.\n\nDetails: {error}", title,
+                          wx.OK | wx.ICON_ERROR, self)
+            return
+        selection = ("inventory, hotbar, armor, offhand, and Ender Chest contents"
+                     if len(keys) > 1 else label)
+        if wx.MessageBox(f"Replace this player's {selection}? Changes remain in memory until saved.",
+                         title, wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        undo = self._capture_inventory_undo(*replacements)
+        self._restore_inventory_snapshot(replacements, replacing_contents=True)
+        self._record_inventory_undo(undo)
+
+    def _export_player_contents(self, keys):
+        player = self.selected_player
+        contents = self._player_contents(player[[]], keys, allow_missing=True)
+        staged = PlayersData.Player(contents, player.player_id, player.world)
+        counts = {}
+        for editor in self._inventory_editors():
+            for (key, slot), control in editor.slot_map.items():
+                path = (*editor.keys, key)
+                if path[0] not in contents:
+                    continue
+                item = editor._displayed_slot_item(key, slot)
+                if not item or not getattr(item.get('Name'), 'py_str', ''):
+                    continue
+                value = control.count_box.GetValue()
+                if value == str(getattr(item.get('Count'), 'py_int', 1)):
+                    continue
+                try:
+                    count = int(value)
+                    if not -128 <= count <= 127:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError(f"Slot {slot} in {key} has an invalid item count.") from None
+                slot_path = (*path, slot)
+                if counts.setdefault(slot_path, count) != count:
+                    raise ValueError("Open inventory windows have different unsaved counts for the same slot.")
+
+        for slot_path in sorted(counts, key=len, reverse=True):
+            path, slot = slot_path[:-1], slot_path[-1]
+            items = self._inventory_data_at(staged, path)
+            count = counts[slot_path]
+            if count:
+                items[_inventory_item_index(items, slot, path)]['Count'] = ByteTag(count)
+            else:
+                _inventory_clear_slot(items, slot, path)
+        return CompoundTag({self._contents_file_key: contents})
 
     @staticmethod
     def _inventory_data_at(player, keys):
@@ -5772,20 +5922,32 @@ class InventoryEditor(wx.Frame):
         self.scroll_panel.Layout()
         self.scroll_panel.Refresh()
 
-    def on_save(self, event):
-
-        with wx.FileDialog(self, "Save NBT file", wildcard="NBT files (*.nbt)|*.nbt",
+    def on_save(self, event, scope=None):
+        scope = scope or self._default_transfer_scope()
+        title = self._transfer_title("Export", scope)
+        filename = title.partition(" ")[2] + ".nbt"
+        if scope == self._contents_scopes[0]:
+            title += " (Includes Armor, Offhand, and Ender Chest)"
+        with wx.FileDialog(self, title, defaultFile=filename, wildcard="NBT files (*.nbt)|*.nbt",
                            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as file_dialog:
-            if file_dialog.ShowModal() == wx.ID_CANCEL:
+            if file_dialog.ShowModal() != wx.ID_OK:
                 return
 
             pathname = file_dialog.GetPath()
-            if not pathname.lower().endswith('.nbt'):
-                pathname += '.nbt'
-            self.selected_player[[]].save_to(pathname,compressed=False, little_endian=True,
-                                  string_encoder=utf8_escape_encoder)
-
-            print(f"Saving file to: {pathname}")
+        if not pathname.lower().endswith('.nbt'):
+            pathname += '.nbt'
+            if os.path.exists(pathname) and wx.MessageBox(
+                    "The destination file already exists. Replace it?", title,
+                    wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
+                return
+        try:
+            record = self._export_player_contents(scope[1]) if scope else self.selected_player[[]]
+            record.save_to(pathname, compressed=False, little_endian=True, string_encoder=utf8_escape_encoder)
+        except Exception as error:
+            wx.MessageBox(f"Could not export the inventory file.\n\nDetails: {error}", title,
+                          wx.OK | wx.ICON_ERROR, self)
+            return
+        print(f"Saving file to: {pathname}")
     def on_items_menu(self, event):
         self.icon_resources = IconResources()
         self.icon_resources.toggle_catalog(self, self, None)
@@ -7846,8 +8008,8 @@ class ItemTools:
                           wx.OK | wx.ICON_ERROR, _self.editor)
             return
 
-        name = re.sub(r'[^a-zA-Z0-9_.-]', '_', item['Name'].py_str)[:100].rstrip('.')
-        with wx.FileDialog(_self.editor, "Export Item", defaultFile=f"item_{name}.nbt",
+        name = re.sub(r'[^a-zA-Z0-9]+', ' ', item['Name'].py_str)[:100].strip().title()
+        with wx.FileDialog(_self.editor, "Export Item", defaultFile=f"Item {name}.nbt" if name else "Item.nbt",
                            wildcard="NBT files (*.nbt)|*.nbt",
                            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as dialog:
             if dialog.ShowModal() != wx.ID_OK:
@@ -10657,7 +10819,8 @@ class RemapVillagers(wx.Frame):
                           'Village Sync Data', wx.OK | wx.ICON_ERROR, self)
             return
 
-        filename = f'village_sync_{dimension}_{village_id}.nbt'
+        dimension_label = 'The End' if dimension == 'TheEnd' else dimension
+        filename = f'Village Sync {dimension_label} {village_id}.nbt'
         with wx.FileDialog(
                 self, 'Save Village Sync Data', defaultFile=filename,
                 wildcard='NBT files (*.nbt)|*.nbt',
@@ -15174,8 +15337,8 @@ class BedRock(wx.Panel):
 
     def save_chunk_backup(self, cx, cz, dimension, chunk):
         pathto = ""
-        fname = "chk_" + str(cx) + "_" + str(cz) + "_" + str(
-            dimension.replace(":", "_")) + "_Dont Remove first part.bak"
+        dimension_label = re.sub(r"[^a-zA-Z0-9-]+", " ", dimension).strip().title()
+        fname = f"Chunk {cx} {cz} {dimension_label}.bak"
         fdlg = wx.FileDialog(self, "Save Block Data", "", fname, "bakup files(*.bak)|*.*", wx.FD_SAVE)
         fdlg.ShowModal()
         pathto = fdlg.GetPath()
