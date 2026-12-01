@@ -7581,22 +7581,21 @@ class ItemTools:
             CLIP_BOARD['COPY'] = copy.deepcopy(current_nbt_list[item_index])
 
     def paste_tag(self, _self):
+        copied_item = CLIP_BOARD.get('COPY')
+        if copied_item is not None:
+            self._place_item(_self, copied_item)
+
+    def _place_item(self, _self, item):
         key, slot_number = _self.Get_slot_map_key()
         keys = _self.editor.keys + [key]
         current_nbt_list = _self.editor.selected_player[keys]
-        copied_item = CLIP_BOARD.get('COPY')
-        if copied_item is None:
-            return
-
-        new_tag = copy.deepcopy(copied_item)
+        new_tag = copy.deepcopy(item)
         new_tag['Slot'] = ByteTag(slot_number)
         resources = _self.editor.resources
         bedrock_id = _inventory_atlas_item_id(new_tag, resources.get_json_data)
         metadata = resources.get(bedrock_id, {}) or {}
         display_name = metadata.get('display_name') or bedrock_id or 'Unknown Item (No Name)'
-        icon = resources.get_scaled_cache.get(bedrock_id)
-        if icon is None:
-            icon = resources.get_scaled_cache.get('barrier', wx.NullBitmap)
+        display_name = _self.editor._item_display_info(display_name, new_tag)
 
         item_index = _inventory_item_index(current_nbt_list, slot_number, keys)
         if item_index is None:
@@ -7604,13 +7603,110 @@ class ItemTools:
         else:
             current_nbt_list[item_index] = new_tag
 
+        self._refresh_placed_item(_self, new_tag, bedrock_id, display_name)
+        return new_tag, bedrock_id, display_name
+
+    def _refresh_placed_item(self, _self, new_tag, bedrock_id, display_name):
         _self.SetValue(getattr(new_tag.get('Count'), 'py_int', 0))
         _self.SetLabelText(bedrock_id)
         _self.SetTagData(new_tag)
-        _self.SetBitmap(icon, display_name)
         _self.button.SetName(bedrock_id)
+        _self.editor._refresh_slot_display(_self, bedrock_id, display_name)
         _self.Layout()
         _self.Refresh()
+
+    def _file_item_slot(self, _self):
+        editor = _self.editor
+        key, slot = _self.Get_slot_map_key()
+        path = editor.keys + [key]
+        if editor.selected_player[editor.keys] is not editor.inventory:
+            raise ValueError("This inventory is no longer current. Reopen it before transferring items.")
+        items = editor.selected_player[path]
+        if not isinstance(items, ListTag):
+            raise ValueError("The selected inventory has no valid item list.")
+        index = _inventory_item_index(items, slot, path)
+        if len(path) == 1 and key in ('Armor', 'Offhand') and index is None:
+            raise ValueError("The selected equipment slot is missing from the inventory data.")
+        return items, index, slot
+
+    def _validate_file_item(self, item):
+        if (not isinstance(item, CompoundTag)
+                or not isinstance(item.get('Name'), StringTag) or not item['Name'].py_str.strip()
+                or not isinstance(item.get('Count'), ByteTag) or not item['Count'].py_int):
+            raise ValueError("The file must contain one nonempty Bedrock Edition item with Name and Count tags.")
+        if 'tag' in item and not isinstance(item['tag'], CompoundTag):
+            raise ValueError("The item has invalid tag data.")
+
+    def export_item(self, _self):
+        try:
+            items, index, _ = self._file_item_slot(_self)
+            if index is None:
+                raise ValueError("The selected slot is empty.")
+            item = copy.deepcopy(items[index])
+            item['Count'] = _self.GetValue()
+            self._validate_file_item(item)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError) as error:
+            wx.MessageBox(f"Could not export the item.\n\nDetails: {error}", "Export Item",
+                          wx.OK | wx.ICON_ERROR, _self.editor)
+            return
+
+        name = re.sub(r'[^a-zA-Z0-9_.-]', '_', item['Name'].py_str)[:100].rstrip('.')
+        with wx.FileDialog(_self.editor, "Export Item", defaultFile=f"item_{name}.nbt",
+                           wildcard="NBT files (*.nbt)|*.nbt",
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            pathname = dialog.GetPath()
+        if not pathname.lower().endswith('.nbt'):
+            pathname += '.nbt'
+            if os.path.exists(pathname) and wx.MessageBox(
+                    "The destination file already exists. Replace it?", "Export Item",
+                    wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, _self.editor) != wx.YES:
+                return
+        try:
+            item.save_to(pathname, compressed=False, little_endian=True, string_encoder=utf8_escape_encoder)
+        except Exception as error:
+            wx.MessageBox(f"Could not write the item file.\n\nDetails: {error}", "Export Item",
+                          wx.OK | wx.ICON_ERROR, _self.editor)
+
+    def import_item(self, _self):
+        editor = _self.editor
+        with wx.FileDialog(editor, "Import Item", wildcard="NBT files (*.nbt)|*.nbt",
+                           style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            pathname = dialog.GetPath()
+        try:
+            item = load(pathname, compressed=False, little_endian=True, string_decoder=utf8_escape_decoder).compound
+            self._validate_file_item(item)
+            items, index, _ = self._file_item_slot(_self)
+        except Exception as error:
+            wx.MessageBox(f"Could not import the item file.\n\nDetails: {error}", "Import Item",
+                          wx.OK | wx.ICON_ERROR, editor)
+            return
+
+        current = items[index] if index is not None else None
+        if current and getattr(current.get('Name'), 'py_str', ''):
+            tag = current.get('tag')
+            if isinstance(tag, CompoundTag) and any(
+                    isinstance(window, InventoryEditor) and window.selected_player is editor.selected_player
+                    and not window.IsBeingDeleted() and window.inventory is tag
+                    for window in wx.GetTopLevelWindows()):
+                wx.MessageBox("Close the open contents editor for this item before replacing it.", "Import Item",
+                              wx.OK | wx.ICON_WARNING, editor)
+                return
+            if wx.MessageBox("Replace the item in the selected slot? Changes remain in memory until the inventory is saved.",
+                             "Import Item", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, editor) != wx.YES:
+                return
+        placed = self._place_item(_self, item)
+        key = _self.Get_slot_map_key()
+        for window in wx.GetTopLevelWindows():
+            if (window is not editor and isinstance(window, InventoryEditor)
+                    and window.selected_player is editor.selected_player and not window.IsBeingDeleted()
+                    and window.inventory is editor.inventory):
+                control = window.slot_map.get(key)
+                if control is not None:
+                    self._refresh_placed_item(control, *placed)
 
     def delete_slot(self, _self):
         key, slot = _self.Get_slot_map_key()
@@ -8928,6 +9024,16 @@ class IconButton(wx.Panel):
             menu_copy = wx.MenuItem(menu, wx.ID_ANY, "Copy")
             menu.Append(menu_copy)
             self.Bind(wx.EVT_MENU, lambda e, btn=self: self.tools.copy_tag(btn), menu_copy)
+
+        if self.slot_map_key:
+            menu_import = wx.MenuItem(menu, wx.ID_ANY, "Import Item")
+            menu.Append(menu_import)
+            self.Bind(wx.EVT_MENU, lambda e, btn=self: self.tools.import_item(btn), menu_import)
+
+        if button.GetName() != "Empty":
+            menu_export = wx.MenuItem(menu, wx.ID_ANY, "Export Item")
+            menu.Append(menu_export)
+            self.Bind(wx.EVT_MENU, lambda e, btn=self: self.tools.export_item(btn), menu_export)
             if last_data and last_data.get('tag', CompoundTag({})).get('minecraft:keep_on_death', False):
                 self.text_to_keep = 'Drop item after death'
             else:
