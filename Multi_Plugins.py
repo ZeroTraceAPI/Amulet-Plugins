@@ -1,66 +1,79 @@
-﻿import collections
-import sys
-import ctypes
-import copy
-import zlib
-import struct
-import pickle
-import uuid
-import re
-import wx
-import wx.grid
-import wx.richtext as rt
-import math
-from math import ceil
-import numpy
-import PyMCTranslate
+﻿import collections  # Limits the number of edits kept in history and groups related data.
+import sys  # Identifies Windows and helps locate the Item Atlas in packaged installs.
+import ctypes  # Adjusts Catalog spacing and redraws inventory slots on Windows.
+import copy  # Copies item, entity and block-entity data before editing or transferring it.
+import weakref  # Lets Undo and Redo remember count fields without keeping closed windows in memory.
+import zlib  # Compresses and decompresses chunk and block-data backup files.
+import struct  # Reads and writes numbers that take up a fixed number of bytes in Minecraft files.
+import pickle  # Turns chunk and block data into backup files and reads it back.
+import uuid  # Generates identifiers for Java Edition entities and other records.
+import re  # Matches item variants, text input and Minecraft identifiers.
+import wx  # Provides the plugin windows, controls and event bindings.
+import wx.grid  # Provides grids for editing block and entity data.
+import wx.richtext as rt  # Provides formatted text controls for item names and lore.
+import math  # Calculates display scaling, angles and coordinates.
+from math import ceil  # Rounds up the map-tile counts for imported images.
+import numpy  # Manipulates atlas pixels, image colors and block arrays.
+import PyMCTranslate  # Provides block translation for map art.
+# Switches the world camera between perspective and top-down views.
 from amulet_map_editor.api.opengl.camera import Projection
+# Connects tools that use Amulet block selections.
 from amulet_map_editor.programs.edit.api.behaviour import BlockSelectionBehaviour
+# Displays map-art placement selections on the canvas.
 from amulet_map_editor.programs.edit.api.behaviour import StaticSelectionBehaviour
+# Identifies the selection click in canvas input events.
 from amulet_map_editor.programs.edit.api.key_config import ACT_BOX_CLICK
 from amulet_map_editor.programs.edit.api.events import (
-    EVT_SELECTION_CHANGE,
+    EVT_SELECTION_CHANGE,  # Responds to changes in the canvas selection.
 )
-from typing import TYPE_CHECKING, Tuple, Union
-from amulet.utils import chunk_coords_to_region_coords
-from amulet.utils import block_coords_to_chunk_coords
-from amulet.level.formats.anvil_world.region import AnvilRegion
-from amulet.level.formats.anvil_world.region import AnvilRegionInterface
-from amulet.api.selection import SelectionGroup
-from amulet.api.selection import SelectionBox
+from typing import TYPE_CHECKING, Tuple, Union  # Describes data types and loads some imports only during type checking.
+from amulet.utils import chunk_coords_to_region_coords  # Finds the Java Edition region for chunk coordinates.
+from amulet.utils import block_coords_to_chunk_coords  # Finds the chunk containing a block position.
+from amulet.level.formats.anvil_world.region import AnvilRegion  # Opens Java Edition Anvil region files.
+from amulet.level.formats.anvil_world.region import AnvilRegionInterface  # Reads and writes Java Edition region data.
+from amulet.api.selection import SelectionGroup  # Combines selection boxes for canvas operations.
+from amulet.api.selection import SelectionBox  # Defines the bounds of a selected block volume.
+# Notifies tools when the pointed-to block changes.
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import EVT_POINT_CHANGE
+# Provides pointer change events and their coordinates.
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import PointChangeEvent
+# Tracks block positions under the canvas pointer.
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import PointerBehaviour
-from amulet.api.data_types import PointCoordinates
+from amulet.api.data_types import PointCoordinates  # Annotates the block position returned by the pointer tool.
 from amulet_map_editor.programs.edit.api.events import (
-    InputPressEvent,
-    EVT_INPUT_PRESS,
+    InputPressEvent,  # Identifies which action was triggered in the world view.
+    EVT_INPUT_PRESS,  # Binds tools to canvas input events.
 )
+# Provides the base panel for the Multi Tools operation.
 from amulet_map_editor.programs.edit.api.operations import DefaultOperationUI
+# Provides block selection and configuration controls.
 from amulet_map_editor.api.wx.ui.block_select import BlockDefine
-from amulet.api.block import Block
-from amulet.api.block_entity import BlockEntity
-from amulet.api.errors import ChunkDoesNotExist
-from amulet_map_editor.api.wx.ui import simple
-from amulet_map_editor.api import image
-import functools
-from functools import reduce
-import operator
-from PIL import Image
+from amulet.api.block import Block  # Represents Minecraft block identifiers and properties.
+from amulet.api.block_entity import BlockEntity  # Associates block-entity NBT with a world position.
+from amulet.api.errors import ChunkDoesNotExist  # Handles attempts to read missing chunks.
+from amulet_map_editor.api.wx.ui import simple  # Provides the NBT editing panels.
+from amulet_map_editor.api import image  # Provides Amulet artwork for NBT and item controls.
+import functools  # Passes placement details to the map-art controls.
+from functools import reduce  # Follows a series of keys to find a value inside NBT.
+import operator  # Looks up the next key or list position while reading NBT.
+from PIL import Image  # Loads and processes atlas, banner and map-art images.
+# Identifies the version selector in block configuration controls.
 from amulet_map_editor.api.wx.ui.version_select import VersionSelect
 nbt_resources = image.nbt
-import json
-import hashlib
+import json  # Reads atlas and add-on data and writes recovery records.
+import hashlib  # Records SHA-256 checksums for selected-container recovery data.
+# Identifies editable lists and mappings in the NBT editor.
 from collections.abc import MutableMapping, MutableSequence
-import abc
-from amulet_nbt import *
-import os
-from os.path import exists
-from pathlib import Path
+import abc  # Recognizes tag types shown in the NBT editor.
+from amulet_nbt import *  # Provides NBT tag types, readers, writers and text conversion.
+import os  # Works with file paths and replaces completed files in one step.
+from os.path import exists  # Checks whether region files and other tool data already exist.
+from pathlib import Path  # Handles paths for add-on packs, atlas files and recovery records.
+# Responds to edits in block property controls.
 from amulet_map_editor.api.wx.ui.block_select.properties import EVT_PROPERTIES_CHANGE
-import base64
-import io
-import wx.lib.scrolledpanel as scrolled
+import base64  # Decodes atlas artwork and encodes recovery record bytes.
+import io  # Opens embedded image data as in-memory streams.
+import wx.lib.scrolledpanel as scrolled  # Provides scrollable item name, lore and tool panels.
 ORIGINAL_REPOSITORY_URL = "https://github.com/PREMIEREHELL/Amulet-Plugins"
 COMMUNITY_REPOSITORY_URL = "https://github.com/ZeroTraceAPI/Amulet-Plugins"
 
@@ -146,8 +159,8 @@ def _clamp_window_to_display(window, width_fraction=0.96, height_fraction=0.92):
         pass
 
 if TYPE_CHECKING:
-    from amulet.api.level import BaseLevel
-    from amulet_map_editor.programs.edit.api.canvas import EditCanvas
+    from amulet.api.level import BaseLevel  # Annotates the world supplied to the plugin.
+    from amulet_map_editor.programs.edit.api.canvas import EditCanvas  # Annotates the canvas supplied to the plugin.
 
 def find_end_of_compounds(data):
     def parse_compound(data, offset):
@@ -2941,6 +2954,20 @@ class PlayersData:
             self.player_data = player_data
             self.player_id = player_id
             self.world = world
+            # Shares history with the other inventory windows for this record.
+            self.inventory_undo = collections.deque(maxlen=20)
+            self.inventory_redo = collections.deque(maxlen=self.inventory_undo.maxlen)
+
+        def record_inventory_edit(self, data, counts):
+            """Records an edit and clears redo history from the previous edit sequence."""
+            self.inventory_undo.append((data, counts))
+            self.inventory_redo.clear()
+
+        def clear_inventory_history(self):
+            """Clears both histories after a successful inventory save."""
+            self.inventory_undo.clear()
+            self.inventory_redo.clear()
+
         def update(self, nbt):
             self.player_data = nbt
         def clear(self):
@@ -3080,7 +3107,7 @@ def _read_addon_packs(path):
     """Reads item definitions, item textures and English labels from extracted Bedrock Edition packs."""
     source = Path(path)
     if not source.is_dir():
-        raise ValueError("Select an extracted Bedrock pack folder.")
+        raise ValueError("Select an extracted Bedrock Edition pack folder.")
     files = {}
     for folder, _, names in os.walk(source):
         for name in names:
@@ -4303,7 +4330,7 @@ def _new_selected_container_item(item_id, slot):
     if (type(slot) is not int or not 0 <= slot < 54
             or not isinstance(item_id, str) or len(item_id) > 128
             or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", item_id)):
-        raise ValueError("Invalid Bedrock item identifier or container slot.")
+        raise ValueError("Invalid item identifier or container slot.")
     item = CompoundTag({"Name": StringTag(item_id), "Damage": ShortTag(0),
                         "Count": ByteTag(1), "Slot": ByteTag(slot),
                         "tag": CompoundTag({})})
@@ -4593,7 +4620,7 @@ def _selected_container_sync_amulet_cache(world, snapshot):
     """Mirrors a verified LevelDB inventory into Amulet without replacing other edits."""
     wrapper = world.level_wrapper
     if wrapper.platform != "bedrock" or snapshot["dimension"] != "minecraft:overworld":
-        raise ValueError("Cache synchronization requires a saved Bedrock Overworld container.")
+        raise ValueError("Cache synchronization requires a saved container in the Bedrock Edition Overworld.")
     dimension = snapshot["dimension"]
     if snapshot.get("is_double"):
         halves = snapshot["double_halves"]
@@ -4788,7 +4815,7 @@ def _save_selected_container_items_direct(world, snapshot, updates):
                  or name in _SELECTED_COPPER_CHESTS
                  or name in _SELECTED_MACHINE_CONTAINERS)
     if wrapper.platform != "bedrock" or not supported:
-        raise ValueError("Direct saving requires a supported Bedrock single container.")
+        raise ValueError("Direct saving requires a supported single container in Bedrock Edition.")
     if snapshot["dimension"] != "minecraft:overworld":
         raise ValueError("Direct saving supports the Overworld only.")
     if snapshot["has_loot_table"]:
@@ -4944,7 +4971,7 @@ def _save_selected_double_container_items_direct(world, snapshot, updates):
     halves = snapshot["double_halves"]
     dimension = snapshot["dimension"]
     if wrapper.platform != "bedrock" or dimension != "minecraft:overworld" or len(halves) != 2:
-        raise ValueError("Double chest saving requires a supported Bedrock Overworld pair.")
+        raise ValueError("Double chest saving requires a supported chest pair in the Bedrock Edition Overworld.")
     if snapshot.get("paired_cross_chunk"):
         return _save_selected_double_container_cross_chunk(world, snapshot, updates)
     if not isinstance(updates, dict) or not 1 <= len(updates) <= 54:
@@ -5100,7 +5127,7 @@ def _selected_cross_chunk_recovery_path(world):
     """Locates the durable recovery record beside an opened Bedrock Edition world."""
     path = getattr(world.level_wrapper, "path", None)
     if not isinstance(path, (str, os.PathLike)) or not os.path.isdir(path):
-        raise ValueError("The Bedrock world folder is unavailable for recovery protection.")
+        raise ValueError("The Bedrock Edition world folder is unavailable for recovery protection.")
     return os.path.join(os.fspath(path), ".multi_tools_chest_recovery.json")
 
 
@@ -5205,7 +5232,7 @@ def _save_selected_double_container_cross_chunk(world, snapshot, updates):
     halves = snapshot["double_halves"]
     if (wrapper.platform != "bedrock" or dimension != "minecraft:overworld"
             or not snapshot.get("is_double") or len(halves) != 2):
-        raise ValueError("Cross-chunk editing requires one supported Bedrock double chest.")
+        raise ValueError("Cross-chunk editing requires one supported double chest in Bedrock Edition.")
     if not isinstance(updates, dict) or not 1 <= len(updates) <= 54:
         raise ValueError("Choose one or more edited double chest slots before saving.")
     for slot, item in updates.items():
@@ -5357,7 +5384,7 @@ def _save_selected_double_container_cross_chunk(world, snapshot, updates):
 def _inspect_selected_container(world, canvas):
     """Reads one selected Bedrock Edition container without modifying any world data."""
     if world.level_wrapper.platform != "bedrock":
-        raise ValueError("Selected container preview currently supports Bedrock worlds only.")
+        raise ValueError("Selected container preview currently supports Bedrock Edition worlds only.")
 
     boxes = tuple(canvas.selection.selection_group.selection_boxes)
     if len(boxes) != 1:
@@ -5592,9 +5619,15 @@ class InventoryEditor(wx.Frame):
         file_menu.Append(self.clear_id, "Clear All\tCtrl+Shift+C", "Clears inventory slots")
         self.Bind(wx.EVT_MENU, self.on_clear_all, id=self.clear_id)
 
+        file_menu.Append(wx.ID_UNDO, "Undo\tCtrl+Z", "Reverses the last inventory edit in memory")
+        self.Bind(wx.EVT_MENU, self.on_undo, id=wx.ID_UNDO)
+        file_menu.Append(wx.ID_REDO, "Redo\tCtrl+Y", "Reapplies the last undone inventory edit in memory")
+        self.Bind(wx.EVT_MENU, self.on_redo, id=wx.ID_REDO)
+        self.Bind(wx.EVT_CHAR_HOOK, self._on_inventory_history_key)
+
         file_menu.AppendSeparator()
         self.addon_menu_id = wx.NewIdRef()
-        file_menu.Append(self.addon_menu_id, "Manage Add-on Packs...", "Manages extracted Bedrock add-on packs")
+        file_menu.Append(self.addon_menu_id, "Manage Add-on Packs...", "Manages extracted Bedrock Edition add-on packs")
         self.Bind(wx.EVT_MENU, self.on_manage_addon_packs, id=self.addon_menu_id)
 
         menubar.Append(file_menu, "&Menu")
@@ -5624,6 +5657,176 @@ class InventoryEditor(wx.Frame):
             self.Bind(wx.EVT_DISPLAY_CHANGED, self._on_display_metrics_changed)
         if hasattr(wx, 'EVT_DPI_CHANGED'):
             self.Bind(wx.EVT_DPI_CHANGED, self._on_display_metrics_changed)
+
+    def _inventory_editors(self):
+        """Finds the open inventory windows for this player or container."""
+        yield self
+        for window in wx.GetTopLevelWindows():
+            if (window is not self and isinstance(window, InventoryEditor)
+                    and window.selected_player is self.selected_player
+                    and not window.IsBeingDeleted()):
+                yield window
+
+    def _capture_inventory_undo(self, *paths):
+        """Saves copies of the item lists an edit can change. Inventory import saves the full record."""
+        self._record_focused_count_edit()
+        paths = dict.fromkeys(map(tuple, paths))
+        # An outer list already includes the contents of any items stored inside it.
+        data = self._inventory_snapshots(
+            path for path in paths if not any(path[:length] in paths for length in range(len(path)))
+        )
+        counts = {}
+        for editor in self._inventory_editors():
+            for (key, _), control in editor.slot_map.items():
+                list_path = (*editor.keys, key)
+                if any(list_path[:len(path)] == path for path in paths):
+                    counts[weakref.ref(control)] = control.count_box.GetValue()
+        return data, counts
+
+    def _inventory_snapshots(self, paths):
+        """Saves the current item data for the parts of the inventory being edited."""
+        return {path: self._inventory_snapshot_bytes(self._inventory_data_at(self.selected_player, path))
+                for path in paths}
+
+    @staticmethod
+    def _inventory_snapshot_bytes(nbt):
+        """Saves Minecraft item data with its original NBT types and values."""
+        return nbt.save_to(compressed=False, little_endian=True, string_encoder=utf8_escape_encoder)
+
+    def _record_inventory_undo(self, snapshot):
+        """Records one undo step when an action changed the data or its displayed counts."""
+        data, counts = snapshot
+        current = self._inventory_snapshots(data)
+        changed = {path: before for path, before in data.items() if before != current[path]}
+        if not changed:
+            counts = {ref: before for ref, before in counts.items()
+                      if (control := ref()) and control.count_box.GetValue() != before}
+        if changed or counts:
+            self.selected_player.record_inventory_edit(changed, counts)
+
+    def _record_focused_count_edit(self):
+        """Finishes any active count edit before applying or recording another action."""
+        focus = wx.Window.FindFocus()
+        control = focus.GetParent() if focus else None
+        if (isinstance(control, IconButton) and control.count_box is focus
+                and control.editor.selected_player is self.selected_player):
+            control._record_count_edit()
+
+    def _on_inventory_history_key(self, event):
+        """Handles history shortcuts in this inventory window, including its count fields."""
+        focus = wx.Window.FindFocus()
+        if (focus and wx.GetTopLevelParent(focus) is self
+                and event.GetModifiers() == wx.MOD_CONTROL):
+            key = event.GetKeyCode()
+            if key in (ord('Z'), ord('z'), 26):
+                self.on_undo(event)
+                return
+            if key in (ord('Y'), ord('y'), 25):
+                self.on_redo(event)
+                return
+        event.Skip()
+
+    def on_undo(self, event):
+        """Reverses the last inventory edit in memory."""
+        player = self.selected_player
+        self._apply_inventory_history(player.inventory_undo, player.inventory_redo)
+
+    def on_redo(self, event):
+        """Reapplies the last undone inventory edit in memory."""
+        player = self.selected_player
+        self._apply_inventory_history(player.inventory_redo, player.inventory_undo)
+
+    def _apply_inventory_history(self, history, opposite):
+        """Restores an edit and remembers what it replaced so the other shortcut can reverse it."""
+        self._record_focused_count_edit()
+        while history:
+            data, counts = history[-1]
+            current_data = self._inventory_snapshots(data)
+            # Count text belongs to its window and can only be restored while that window is open.
+            current_counts = {ref: control.count_box.GetValue() for ref in counts
+                              if (control := ref()) and not control.IsBeingDeleted()}
+            if data:
+                self._restore_inventory_snapshot(data)
+            for ref in current_counts:
+                control = ref()
+                if control and not control.IsBeingDeleted() and control.count_box.GetValue() != counts[ref]:
+                    control.SetValue(counts[ref])
+            history.pop()
+            if data or current_counts:
+                opposite.append((current_data, current_counts))
+                return
+
+    def _restore_inventory_snapshot(self, data):
+        """Restores item data and updates the affected slots."""
+        player = self.selected_player
+        views = [(editor, [(key, slot, control, editor._displayed_slot_item(key, slot))
+                           for (key, slot), control in editor.slot_map.items()])
+                 for editor in self._inventory_editors()]
+        restored_lists = []
+        for path, snapshot in data.items():
+            previous = load(snapshot, compressed=False, little_endian=True,
+                            string_decoder=utf8_escape_decoder).tag
+            if not path:
+                player.update(previous)
+                continue
+            owner = self._inventory_data_at(player, path[:-1])
+            current = owner[path[-1]]
+            # Keeps unaffected items attached to their existing editors.
+            reused = set()
+            fixed_equipment = len(path) == 1 and path[0] in ('Armor', 'Offhand')
+            for index, item in enumerate(previous):
+                if fixed_equipment:
+                    slot = index
+                else:
+                    slot = getattr(item.get('Slot'), 'py_int', None) if isinstance(item, CompoundTag) else None
+                if slot is not None:
+                    match = _inventory_item_index(current, slot, path)
+                    if (match is not None and match not in reused
+                            and self._inventory_snapshot_bytes(current[match]) == self._inventory_snapshot_bytes(item)):
+                        previous[index] = current[match]
+                        reused.add(match)
+            restored_lists.append((owner, path[-1], previous))
+        for owner, key, previous in restored_lists:
+            owner[key] = previous
+
+        # Resolves nested views again in case the parent item was restored or removed.
+        item_windows = wx.GetTopLevelWindows()
+        for editor, previous_slots in views:
+            if not editor or editor.IsBeingDeleted():
+                continue
+            try:
+                inventory = self._inventory_data_at(player, editor.keys)
+            except (KeyError, IndexError, TypeError):
+                editor.Close()
+                continue
+            if not isinstance(inventory, CompoundTag) or (editor.keys and any(
+                    not isinstance(inventory.get(key), ListTag) for key, *_ in previous_slots)):
+                editor.Close()
+                continue
+            editor.inventory = inventory
+            slots = []
+            for key, slot, control, old_item in previous_slots:
+                item = editor._displayed_slot_item(key, slot)
+                slot_path = (*editor.keys, key, slot)
+                if item is not old_item:
+                    if old_item is not None:
+                        for window in item_windows:
+                            if window and window.GetParent() is control:
+                                window.Close()
+                    slots.append(editor._inventory_slot_display(control, item))
+                elif any(path[:len(slot_path)] == slot_path for path in data):
+                    control._refresh_item_tooltip()
+            if slots:
+                editor._refresh_imported_slots(inventory, slots)
+
+    def _displayed_slot_item(self, key, slot):
+        """Returns the current NBT item for a displayed slot, if present."""
+        items = self.inventory.get(key)
+        if isinstance(items, ListTag):
+            index = _inventory_item_index(items, slot, (*self.keys, key))
+            if index is not None:
+                return items[index]
+        return None
 
     def _fit_inventory_window(self):
         """Fits current content and continuously interpolates explicit UI metrics."""
@@ -5700,12 +5903,7 @@ class InventoryEditor(wx.Frame):
                 self.selected_player.items_by_slot(loaded_nbt.get("Items"))
             staged = PlayersData.Player(loaded_nbt, self.selected_player.player_id,
                                         self.selected_player.world)
-            editors = [self]
-            editors.extend(window for window in wx.GetTopLevelWindows()
-                           if window is not self and isinstance(window, InventoryEditor)
-                           and window.selected_player is self.selected_player
-                           and not window.IsBeingDeleted())
-            displays = [(editor, *editor._import_slot_data(staged)) for editor in editors]
+            displays = [(editor, *editor._import_slot_data(staged)) for editor in self._inventory_editors()]
         except Exception as error:
             message = "Could not import inventory data. The file may be incompatible or missing required inventory data."
             if isinstance(loaded_nbt, CompoundTag):
@@ -5726,24 +5924,35 @@ class InventoryEditor(wx.Frame):
                           wx.OK | wx.ICON_ERROR, self)
             return
 
+        undo = self._capture_inventory_undo([])
         self.selected_player.update(loaded_nbt)
         for editor, inventory, slots in displays:
             editor._refresh_imported_slots(inventory, slots)
+        self._record_inventory_undo(undo)
         print(f"Imported inventory into memory: {pathname}")
 
-    def _import_slot_data(self, player):
-        """Prepares imported slot data before replacing the shared player record."""
+    @staticmethod
+    def _inventory_data_at(player, keys):
+        """Resolves inventory paths using their displayed slot positions."""
         inventory = player[[]]
         path = []
-        for key in self.keys:
+        for key in keys:
             if isinstance(inventory, ListTag):
                 index = _inventory_item_index(inventory, key, path)
                 if index is None:
-                    raise ValueError(f"An open container editor no longer has its item in the imported data: {self.GetTitle()}")
+                    raise KeyError(key)
                 inventory = inventory[index]
             else:
                 inventory = inventory[key]
             path.append(key)
+        return inventory
+
+    def _import_slot_data(self, player):
+        """Prepares imported slot data before replacing the shared player record."""
+        try:
+            inventory = self._inventory_data_at(player, self.keys)
+        except (KeyError, IndexError, TypeError) as error:
+            raise ValueError(f"An open container editor no longer has its item in the imported data: {self.GetTitle()}") from error
         if not isinstance(inventory, CompoundTag):
             raise ValueError(f"The imported data does not contain the inventory for {self.GetTitle()}.")
         slots = []
@@ -5756,16 +5965,17 @@ class InventoryEditor(wx.Frame):
             if len(path) == 1 and key in ('Armor', 'Offhand') and index is None:
                 raise ValueError(f"The imported {key} list is missing a fixed equipment slot.")
             item = items[index] if index is not None else None
-            item_id = _inventory_atlas_item_id(item, self.resources.get_json_data)
-            default_count = 1 if self._main_inventory_ui else 0
-            count = getattr(item.get('Count'), 'py_int', default_count) if item else 0
-            if item_id and count:
-                name = self.resources.get(item_id, {}).get('display_name', item_id)
-                name = self._item_display_info(name, item)
-            else:
-                item_id, name, count, item = '', 'Empty', 0, None
-            slots.append((control, item_id, name, count, item))
+            slots.append(self._inventory_slot_display(control, item))
         return inventory, slots
+
+    def _inventory_slot_display(self, control, item):
+        item_id = _inventory_atlas_item_id(item, self.resources.get_json_data)
+        default_count = 1 if self._main_inventory_ui else 0
+        count = getattr(item.get('Count'), 'py_int', default_count) if item else 0
+        if item_id and count:
+            name = self.resources.get(item_id, {}).get('display_name', item_id)
+            return control, item_id, self._item_display_info(name, item), count, item
+        return control, '', 'Empty', 0, None
 
     def _refresh_imported_slots(self, inventory, slots):
         """Updates existing controls from the imported in-memory inventory."""
@@ -5828,7 +6038,7 @@ class InventoryEditor(wx.Frame):
                           'Add-on Packs', wx.OK | wx.ICON_INFORMATION, self)
             return
         if choice == 0:
-            with wx.DirDialog(self, 'Select an extracted Bedrock pack folder',
+            with wx.DirDialog(self, 'Select an extracted Bedrock Edition pack folder',
                               style=wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as folder:
                 if folder.ShowModal() != wx.ID_OK:
                     return
@@ -5870,7 +6080,7 @@ class InventoryEditor(wx.Frame):
                  f'Display name overrides available: {name_count}.',
                  'The Inventory Editor display has been refreshed. Inventory data was not changed.']
         if not loaded and paths:
-            lines.append('No recognized Bedrock behavior or resource pack manifest was found in the selected folder.')
+            lines.append('No recognized Bedrock Edition behavior or resource pack manifest was found in the selected folder.')
         elif loaded and not self.resources.addon_icon_ids:
             if name_count:
                 lines.append('No supported item icons were found, but recognized item names are available.')
@@ -5918,11 +6128,13 @@ class InventoryEditor(wx.Frame):
             catalog.list_ctrl.Refresh()
 
     def on_clear_all(self, event):
+        undo = self._capture_inventory_undo(*(self.keys + [key] for key, _ in self.slot_map))
         for x in self.slot_map.values():
             key, slot = x.Get_slot_map_key()
             path = self.keys + [key]
             _inventory_clear_slot(self.selected_player[path], slot, path)
             x.delete_slot()
+        self._record_inventory_undo(undo)
         self.Refresh()
 
     def set_selected_slot(self, selected):
@@ -5936,7 +6148,7 @@ class InventoryEditor(wx.Frame):
             if isinstance(button, IconButton):  # Ensures it's an IconButton
                 button.SetBitmap(icon, display_name)
                 button.SetLabelText(bedrock_id)
-                button.count_box.SetValue("1")
+                button.SetValue(1)
                 button.count_box.Parent.SetTagData(tagdata)
                 button.SetName(bedrock_id)
                 button.set_slot(slot_index)
@@ -5976,6 +6188,7 @@ class InventoryEditor(wx.Frame):
             current[item_index]['Count'] = x.GetValue()
 
         self.selected_player.save_player()
+        self.selected_player.clear_inventory_history()
 
     def preview_selected_container(self, event):
         try:
@@ -6449,11 +6662,13 @@ class SelectedContainerInventoryEditor(InventoryEditor):
 
     def on_clear_all(self, event):
         """Clears staged container slots using the normal inventory slot controls."""
+        undo = self._capture_inventory_undo(['Items'])
         self._container_staging.player_data["Items"] = ListTag([])
         for slot in range(self.container_snapshot.get("slot_count", 27)):
             control = self.slot_map.get(("Items", slot))
             if control is not None:
                 control.delete_slot()
+        self._record_inventory_undo(undo)
         self.Refresh()
 
     def _pending_container_slots(self):
@@ -6535,6 +6750,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
                 "Container Refresh Error", wx.OK | wx.ICON_ERROR, self)
             return
         self._container_staging.player_data["Items"] = copy.deepcopy(saved_items)
+        self.selected_player.clear_inventory_history()
         self.SetTitle(f"{self._container_title} / Saved {count} slot(s)")
         try:
             outcome = _selected_container_sync_amulet_cache(
@@ -7130,7 +7346,10 @@ class TAGEditor(wx.Frame):
                     if x['Slot'].py_int == slot:
                         slot = i
                         break
+        editor = self._self.editor
+        undo = editor._capture_inventory_undo(keys)
         current_nbt[slot] = nbt
+        editor._record_inventory_undo(undo)
 
         self._self.editor.selected_player.save_player()
         self._self.SetTagData(nbt)
@@ -7527,6 +7746,7 @@ class BannerSelector(wx.Frame):
         key, slot = _self.Get_slot_map_key()
         keys = _self.editor.keys + [key,slot]
         current_nbt = _self.editor.selected_player[keys]
+        undo = _self.editor._capture_inventory_undo(keys[:-1])
         if not current_nbt.get('tag', None):
             current_nbt['tag'] = CompoundTag({})
         if 'shield' in current_nbt['Name'].py_str:
@@ -7538,6 +7758,7 @@ class BannerSelector(wx.Frame):
             current_nbt['Damage'] = self.damage_color
             current_nbt['tag']['Patterns'] = self.nbt_data['Patterns']
             current_nbt['tag']['Type'] = self.nbt_data['Type']
+        _self.editor._record_inventory_undo(undo)
 
     def on_clear_layers(self, event):
         self.layered_selection = []
@@ -7577,7 +7798,7 @@ STYLE_CODES = {
 
 class BedrockNameTagAndLoreEditor(wx.Frame):
     def __init__(self, _self, ):
-        super().__init__(_self, title="Bedrock Name and Lore Editor", size=(650, 330), style=_float_on_parent_style())
+        super().__init__(_self, title="Bedrock Edition Name and Lore Editor", size=(650, 330), style=_float_on_parent_style())
         panel = scrolled.ScrolledPanel(self, style=wx.VSCROLL)
         main_sizer = wx.BoxSizer(wx.VERTICAL)
 
@@ -7592,18 +7813,10 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
             for i, x in enumerate(current_nbt):
                 if x['Slot'].py_int == slot:
                     slot = i
-        lore = None
-        name = None
         self.nbt_data = current_nbt[slot]
-        if self.nbt_data.get('tag', None):
-            if self.nbt_data.get('tag').get("display", None):
-                lore = self.nbt_data.get('tag', {}).get("display", {}).get('Lore', None)
-                name = self.nbt_data.get('tag', {}).get("display", {}).get('Name', None)
-            else:
-                self.nbt_data['tag']['display'] = CompoundTag({})
-        else:
-            self.nbt_data['tag'] =CompoundTag({})
-            self.nbt_data['tag']['display'] = CompoundTag({})
+        display = self.nbt_data.get('tag', {}).get('display', {})
+        lore = display.get('Lore')
+        name = display.get('Name')
 
         if lore:
             self.lore = lore.py_data
@@ -7742,7 +7955,16 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
             preview_text += "\n" + "\n".join(lore_lines)
         self.preview.SetLabel(preview_text)
 
-        self.nbt_data['tag']['display'] = data['display']
+        editor = self._self.editor
+        key, _ = self._self.Get_slot_map_key()
+        undo = editor._capture_inventory_undo(editor.keys + [key])
+        tag = self.nbt_data.get('tag')
+        if tag is None:
+            tag = CompoundTag({})
+            self.nbt_data['tag'] = tag
+        tag['display'] = data['display']
+        editor._record_inventory_undo(undo)
+
     def process_richtext(self, ctrl, single_line=False):
         result = []
         pos = 0
@@ -7888,12 +8110,14 @@ class ItemTools:
         display_name = _self.editor._item_display_info(display_name, new_tag)
 
         item_index = _inventory_item_index(current_nbt_list, slot_number, keys)
+        undo = _self.editor._capture_inventory_undo(keys)
         if item_index is None:
             current_nbt_list.append(new_tag)
         else:
             current_nbt_list[item_index] = new_tag
 
         self._refresh_placed_item(_self, new_tag, bedrock_id, display_name)
+        _self.editor._record_inventory_undo(undo)
         return new_tag, bedrock_id, display_name
 
     def _refresh_placed_item(self, _self, new_tag, bedrock_id, display_name):
@@ -8009,8 +8233,10 @@ class ItemTools:
     def delete_slot(self, _self):
         key, slot = _self.Get_slot_map_key()
         path = _self.editor.keys + [key]
+        undo = _self.editor._capture_inventory_undo(path)
         _inventory_clear_slot(_self.editor.selected_player[path], slot, path)
         _self.delete_slot()
+        _self.editor._record_inventory_undo(undo)
 
     def restore_full_durability(self, _self):
         """Restores a damageable item's durability without changing its other NBT."""
@@ -8023,7 +8249,9 @@ class ItemTools:
             return
         damage = tag.get('Damage')
         if isinstance(damage, (ByteTag, ShortTag, IntTag, LongTag)) and damage.py_int > 0:
+            undo = _self.editor._capture_inventory_undo(keys[:-1])
             tag['Damage'] = type(damage)(0)
+            _self.editor._record_inventory_undo(undo)
 
     def customize_durability(self, _self):
         """Stages an exact durability damage value for the selected inventory item."""
@@ -8105,15 +8333,18 @@ class ItemTools:
             damage_type = ShortTag
         # Updates the staged item without invoking the world writer.
         new_damage = damage_type(value)
+        undo = _self.editor._capture_inventory_undo(path)
         if tag is None:
             item['tag'] = CompoundTag({'Damage': new_damage})
         else:
             tag['Damage'] = new_damage
+        _self.editor._record_inventory_undo(undo)
 
     def make_unbreakable(self, _self):
         keys = _self.editor.keys + list(_self.Get_slot_map_key())
         last_data = _self.editor.selected_player[keys]
 
+        undo = _self.editor._capture_inventory_undo(keys[:-1])
         tag = last_data.get('tag')
         if tag is None:
             tag = CompoundTag({})
@@ -8123,11 +8354,13 @@ class ItemTools:
             tag.pop('Unbreakable')
         else:
             tag['Unbreakable'] = ByteTag(1)
+        _self.editor._record_inventory_undo(undo)
 
     def keep_on_death(self, _self):
         keys = _self.editor.keys + list(_self.Get_slot_map_key())
         last_data = _self.editor.selected_player[keys]
 
+        undo = _self.editor._capture_inventory_undo(keys[:-1])
         tag = last_data.get('tag')
         if tag is None:
             tag = CompoundTag({})
@@ -8137,6 +8370,7 @@ class ItemTools:
             tag.pop('minecraft:keep_on_death')
         else:
             tag['minecraft:keep_on_death'] = ByteTag(1)
+        _self.editor._record_inventory_undo(undo)
 
     def edit_add_armor_trims(self, _self):
         # Reverse dictionary for easy lookup
@@ -8160,6 +8394,7 @@ class ItemTools:
             # Applies the trim to the selected item's NBT.
             keys = _self.editor.keys + list(_self.Get_slot_map_key())
             current_nbt_data = _self.editor.selected_player[keys]
+            undo = _self.editor._capture_inventory_undo(keys[:-1])
             if current_nbt_data.get('tag', None):
                 current_nbt_data['tag']['Trim'] = CompoundTag({
                     'Material': StringTag(material_key),
@@ -8177,14 +8412,17 @@ class ItemTools:
             else:
                 current_nbt_data['tag'].pop('customColor', None)
 
+            _self.editor._record_inventory_undo(undo)
             _self.editor.selected_player.save_player()
             panel.Close()
         def on_remove_all(evt):
 
+            undo = _self.editor._capture_inventory_undo(keys[:-1])
             if 'tag' in current_nbt_data:
                 current_nbt_data['tag'].pop('Trim', None)
                 current_nbt_data['tag'].pop('customColor', None)
 
+            _self.editor._record_inventory_undo(undo)
             _self.editor.selected_player.save_player()
             panel.Close()
 
@@ -8245,8 +8483,6 @@ class ItemTools:
         if not "leather" in _self.GetTheData[1]:
             color_label.Hide()
             color_choice.Hide()
-
-        # Save Button
 
         save_button = wx.Button(panel, label="Save Changes")
         save_button.Bind(wx.EVT_BUTTON, save_data)
@@ -8412,7 +8648,9 @@ class ItemTools:
                 })
             })
 
+            undo = _self.editor._capture_inventory_undo(keys[:-1])
             current_nbt['tag'] = firework_tag
+            _self.editor._record_inventory_undo(undo)
             _self.editor.selected_player.save_player()
             frame.Close()
         # Buttons
@@ -8463,6 +8701,7 @@ class ItemTools:
         frame.Show()
 
     def edit_enchants(self, _self):
+        # Provides the controls, events and layout flags for the enchantment editor.
         from wx import CheckBox, TextCtrl, Button, StaticText, BoxSizer, Frame, EVT_CHECKBOX, EVT_BUTTON, ALL, VERTICAL, HORIZONTAL
 
         font = wx.Font(11, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
@@ -8648,12 +8887,14 @@ class ItemTools:
             if not tag_list and not source_enchants and 'tag' not in current_nbt:
                 panel.Close()
                 return
+            undo = _self.editor._capture_inventory_undo(keys)
             tag = current_nbt.get('tag')
             if tag is None:
                 tag = CompoundTag({})
                 current_nbt['tag'] = tag
             tag['Damage'] = IntTag(0)
             tag['ench'] = tag_list
+            _self.editor._record_inventory_undo(undo)
             _self.editor.selected_player.save_player()
             panel.Close()
 
@@ -8699,7 +8940,9 @@ class ItemTools:
                 # Creates an empty list if no tag exists.
                 parent_nbt = self.editor.selected_player[keys[:-1]]
                 if not parent_nbt.get("tag", None):
+                    undo = editor._capture_inventory_undo(keys[:-2])
                     parent_nbt["tag"] = CompoundTag({'Items': ListTag([])})
+                    editor._record_inventory_undo(undo)
 
                 tag = parent_nbt["tag"]
 
@@ -8799,6 +9042,7 @@ class IconButton(wx.Panel):
         self.count_box = wx.TextCtrl(
             self, value=str(self.count), size=count_size, style=count_style
         )
+        self._recorded_count = self.count_box.GetValue()
         if self._compact_ui:
             # Sets native control colours without depending on a hover or selection repaint
             # before these native controls obtain their dark colours.
@@ -8808,6 +9052,7 @@ class IconButton(wx.Panel):
             self.count_box.SetBackgroundColour(wx.Colour(0, 0, 0))
             self.count_box.SetForegroundColour(wx.Colour(255, 255, 255))
         self.count_box.Bind(wx.EVT_TEXT_ENTER, self.OnTextChange)
+        self.count_box.Bind(wx.EVT_KILL_FOCUS, self._on_count_focus_lost)
         self.Bind(wx.EVT_KEY_UP, self.on_key_up)
         self.sizer.Add(self.button, 0, wx.CENTER)
         self.sizer.Add(self.count_box, 0, wx.CENTER | wx.TOP, _ui_metric(editor, 4, 6) if self._compact_ui else 5)
@@ -9039,6 +9284,7 @@ class IconButton(wx.Panel):
                 len(target_path) == 1 and target_key in ('Armor', 'Offhand')):
             return False
 
+        undo = self.editor._capture_inventory_undo(source_path, target_path)
         self.SetValue(count_source)
         CLIP_BOARD['SOURCE_SELF'].SetValue(count_target)
         button_icon_source = source_button.button.GetBitmap()
@@ -9184,6 +9430,7 @@ class IconButton(wx.Panel):
                     control.editor._refresh_slot_display(control, item_id, name)
                 else:
                     control.delete_slot()
+        self.editor._record_inventory_undo(undo)
         # Releases the source-owned drag image / capture after the transfer.
         source_control = CLIP_BOARD.get('SOURCE_SELF')
         if source_control is not None:
@@ -9323,7 +9570,7 @@ class IconButton(wx.Panel):
             if CLIP_BOARD.get('SOURCE_SELF') is self:
                 CLIP_BOARD.clear()
         except Exception:
-            import traceback
+            import traceback  # Reports the inventory drag tracking exception.
             print('Inventory drag polling error:')
             traceback.print_exc()
             self._finish_drag_visual()
@@ -9346,7 +9593,7 @@ class IconButton(wx.Panel):
                 # complete_drag validates NBT before updating the controls.
                 destination.complete_drag(None)
         except Exception:
-            import traceback
+            import traceback  # Reports the inventory drop exception.
             print('Inventory drop failed:')
             traceback.print_exc()
         finally:
@@ -9533,6 +9780,7 @@ class IconButton(wx.Panel):
         if bitmap is None or not bitmap.IsOk():
             return False
         new_item = _equipment_swap_data(items[index], item_id)
+        undo = self.editor._capture_inventory_undo(path)
         items[index] = new_item
         label = self.editor.resources.get(item_id, {}).get('display_name', item_id)
         self.SetLabelText(item_id)
@@ -9543,6 +9791,7 @@ class IconButton(wx.Panel):
         self.button.SetLabel('')
         self.Layout()
         self.Refresh()
+        self.editor._record_inventory_undo(undo)
         return True
 
     def on_left_click(self, event):
@@ -9627,6 +9876,20 @@ class IconButton(wx.Panel):
 
         if not re.fullmatch(r"-?\d{0,3}", value):
             self.count_box.SetValue(re.sub(r"[^-\d]", "", value)[:3])
+        self._record_count_edit()
+
+    def _on_count_focus_lost(self, event):
+        """Records completed count typing while its inventory window is open."""
+        if not self.IsBeingDeleted() and not self.editor.IsBeingDeleted():
+            self._record_count_edit()
+        event.Skip()
+
+    def _record_count_edit(self):
+        """Groups count typing into one step when the field is left or confirmed."""
+        value = self.count_box.GetValue()
+        if value != self._recorded_count:
+            self.editor.selected_player.record_inventory_edit({}, {weakref.ref(self): self._recorded_count})
+            self._recorded_count = value
 
     def handle_button_click(self, button):
         if self.dragging:
@@ -9756,9 +10019,8 @@ class IconButton(wx.Panel):
         if item_index is None and len(path) == 1 and key in ('Armor', 'Offhand'):
             return
 
+        undo = self.editor._capture_inventory_undo(path)
         ctrl_down = wx.GetKeyState(wx.WXK_CONTROL)
-        shift_down = wx.GetKeyState(wx.WXK_SHIFT)
-
         if ctrl_down:
             count = min(64, custom_definition.get('max_stack_size', 64)) if custom_definition is not None else 64
             self.SetValue(count)
@@ -9792,6 +10054,7 @@ class IconButton(wx.Panel):
         self.SetName(bedrock_id)
         self.SetBitmap(icon[0], display_name)
         self.Refresh()
+        self.editor._record_inventory_undo(undo)
 
     def _runtime_categories(self):
         """Returns an isolated copy of the stable slot-menu taxonomy."""
@@ -10080,12 +10343,13 @@ class IconButton(wx.Panel):
     def SetTheData(self, slot, bedrock_id, count, display_name, tag_data):
          self.slot = slot
          self.bedrock_id = bedrock_id
-         self.count_box.SetValue(count)
+         self.SetValue(count)
          self.display_name = display_name
          self.tag_data = tag_data
 
     def SetValue(self, value):
-        self.count_box.SetValue(str(value))
+        self._recorded_count = str(value)
+        self.count_box.ChangeValue(self._recorded_count)
 
     def GetValue(self):
         return ByteTag( int(self.count_box.GetValue()))
@@ -10117,7 +10381,7 @@ class IconButton(wx.Panel):
         self.SetLabelText('')
         self.SetTagData(None)
         self.icon_bitmap = None
-        self.count_box.SetValue('0')
+        self.SetValue(0)
         self._show_empty_slot_visual()
         self.Layout()
         self.Refresh()
@@ -10521,7 +10785,7 @@ class RemapVillagers(wx.Frame):
 
         selection = self.list.GetStringSelection()
         sel_byte = selection.split(':')[1].encode()
-        import random
+        import random  # Randomizes trade quantities when selected.
         for k, v in self.level_db.iterate(start=b'VILLAGE', end=b'\xFF' * 40):  # long end
             if sel_byte + b'_DWELLERS' in k:
 
@@ -10830,7 +11094,7 @@ class RemapVillagers(wx.Frame):
         temp_path = None
         try:
             # Writes the complete backup before replacing the chosen file.
-            import tempfile
+            import tempfile  # Creates a temporary export file beside the destination.
             with tempfile.NamedTemporaryFile(mode='wb', prefix='.village_sync_',
                                              suffix='.tmp', dir=os.path.dirname(file_path),
                                              delete=False) as temporary:
@@ -11130,7 +11394,7 @@ class ChunkManager:
                 try:
                     new_dict[new_key][new_key + dim + ik[12:]] = chunk_dict.pop(ik)
                 except:
-                    print(f"Could not remap Bedrock chunk key {ik!r}.")
+                    print(f"Could not remap Bedrock Edition chunk key {ik!r}.")
             elif ik[-1] == 64:
                 chunk_dict.pop(ik)
             else:
@@ -12047,7 +12311,7 @@ class SmallEditDialog(wx.Frame):
             Inventory.update_player_data(self, self.raw_nbt)
 
     def nbt_clean_array_string(self, strr, ntype):
-        import re
+        import re  # Extracts numeric tokens from NBT array text.
         dtyped = {"L": "longs", "B": "bytes", "I": "ints"}
         dtype = dtyped[ntype]
         prog = re.compile(r'(\d*[.-]?\d*)', flags=0)
@@ -13554,7 +13818,7 @@ class RandomFiller(wx.Frame):
         self.canvas.run_operation(self._run_job)
 
     def _run_job(self):
-        import random
+        import random  # Shuffles the order of block replacement choices.
         platform = self.world.level_wrapper.platform
         version = self.world.level_wrapper.version
 
@@ -16270,7 +16534,7 @@ class Java(wx.Panel):
             else:
                 self.version_path = "region"
             for nbt_data in entities_list:
-                import uuid
+                import uuid  # Generates new UUIDs for imported Java Edition entities.
                 uu_id = uuid.uuid4()
                 q, w, e, r = struct.unpack('>iiii', uu_id.bytes)
                 nbt_data['UUID'] = IntArrayTag(
@@ -24337,7 +24601,7 @@ class Tools(wx.Dialog):
         CustomToolTip(self, self._set_player_data,
                       text="Updates player position, rotation, dimension, and game mode.\n"
                            "Restores achievements in Bedrock Edition worlds.\n"
-                           "Enables / disables Hardcore in supported Bedrock worlds.\n"
+                           "Enables / disables Hardcore in supported Bedrock Edition worlds.\n"
                            "Includes Hardcore recovery for Java Edition worlds.",
                       font_size=14)
 
