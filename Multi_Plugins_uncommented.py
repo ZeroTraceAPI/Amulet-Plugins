@@ -7596,6 +7596,86 @@ class ItemTools:
         if isinstance(damage, (ByteTag, ShortTag, IntTag, LongTag)) and damage.py_int > 0:
             tag['Damage'] = type(damage)(0)
 
+    def customize_durability(self, _self):
+        key, slot = _self.Get_slot_map_key()
+        path = _self.editor.keys + [key]
+        items = _self.editor.selected_player[path]
+        index = _inventory_item_index(items, slot, path)
+        if index is None:
+            return
+        item = items[index]
+        if not _item_has_durability(item, _self.editor.resources):
+            return
+        tag = item.get('tag')
+        if tag is not None and not isinstance(tag, CompoundTag):
+            wx.MessageBox("The item has invalid tag data.", "Customize Durability", wx.OK | wx.ICON_WARNING, _self)
+            return
+        damage = tag.get('Damage') if tag is not None else None
+        if damage is not None and not isinstance(damage, (ByteTag, ShortTag, IntTag, LongTag)):
+            wx.MessageBox("The item has an invalid durability damage value.", "Customize Durability",
+                          wx.OK | wx.ICON_WARNING, _self)
+            return
+        current = damage.py_int if damage is not None else 0
+
+        with wx.Dialog(_self.editor, title="Customize Durability") as dialog:
+            sizer = wx.BoxSizer(wx.VERTICAL)
+            padding = dialog.FromDIP(10)
+            sizer.Add(wx.StaticText(dialog, label="Durability damage (0 = full durability):"), 0,
+                      wx.ALL, padding)
+            value_field = wx.TextCtrl(dialog, value=str(current))
+            sizer.Add(value_field, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, padding)
+            sizer.Add(wx.StaticText(dialog, label="Higher values increase wear. Up to 8 digits, with an optional minus sign."),
+                      0, wx.ALL, padding)
+            sizer.Add(wx.StaticText(dialog, label="Negative values may hide the item's icon in Bedrock Edition.\n"
+                                                  "The item remains present and usable in-game."),
+                      0, wx.LEFT | wx.RIGHT | wx.BOTTOM, padding)
+            sizer.Add(wx.StaticText(dialog, label="Changes remain in memory until the inventory is saved."),
+                      0, wx.LEFT | wx.RIGHT | wx.BOTTOM, padding)
+            buttons = dialog.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL)
+            save_button = dialog.FindWindow(wx.ID_OK)
+            save_button.SetLabel("Save")
+            sizer.Add(buttons, 0, wx.EXPAND | wx.ALL, padding)
+
+            last_text = value_field.GetValue()
+
+            def on_value_changed(event):
+                nonlocal last_text
+                text = value_field.GetValue()
+                if re.fullmatch(r'-?[0-9]{0,8}', text) is None:
+                    value_field.ChangeValue(last_text)
+                    value_field.SetInsertionPointEnd()
+                else:
+                    last_text = text
+                save_button.Enable(re.fullmatch(r'-?[0-9]{1,8}', last_text) is not None)
+
+            value_field.Bind(wx.EVT_TEXT, on_value_changed)
+            save_button.Enable(re.fullmatch(r'-?[0-9]{1,8}', last_text) is not None)
+            dialog.SetSizerAndFit(sizer)
+            dialog.CentreOnParent()
+            value_field.SetFocus()
+            value_field.SelectAll()
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            text = value_field.GetValue()
+            if re.fullmatch(r'-?[0-9]{1,8}', text) is None:
+                return
+            value = int(text)
+
+        if value == current:
+            return
+        damage_type = IntTag
+        if isinstance(damage, LongTag):
+            damage_type = LongTag
+        elif isinstance(damage, ByteTag) and -128 <= value <= 127:
+            damage_type = ByteTag
+        elif isinstance(damage, ShortTag) and -32768 <= value <= 32767:
+            damage_type = ShortTag
+        new_damage = damage_type(value)
+        if tag is None:
+            item['tag'] = CompoundTag({'Damage': new_damage})
+        else:
+            tag['Damage'] = new_damage
+
     def make_unbreakable(self, _self):
         keys = _self.editor.keys + list(_self.Get_slot_map_key())
         last_data = _self.editor.selected_player[keys]
@@ -8847,6 +8927,10 @@ class IconButton(wx.Panel):
                 repair_item.Enable(isinstance(damage, (ByteTag, ShortTag, IntTag, LongTag))
                                    and damage.py_int > 0)
                 self.Bind(wx.EVT_MENU, lambda e, _self=self: self.tools.restore_full_durability(_self), repair_item)
+
+                customize_item = wx.MenuItem(menu, wx.ID_ANY, 'Customize Durability')
+                menu.Append(customize_item)
+                self.Bind(wx.EVT_MENU, lambda e, _self=self: self.tools.customize_durability(_self), customize_item)
 
             if 'firework' in self.button.GetName():
                 fireworks_item = wx.MenuItem(menu, wx.ID_ANY, "Edit Fireworks")
