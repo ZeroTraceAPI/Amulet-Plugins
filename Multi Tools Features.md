@@ -8,7 +8,7 @@ Multi Tools extends Amulet Editor with tools for editing Minecraft worlds, inven
 ## Inventory and Player Editing
 
 - **Inventory Editor (Bedrock Edition):** Edit player inventories, hotbars, armor, offhand items, and Ender Chests through a visual item catalog. Supports item selection, search, counts, detailed item tooltips, drag and drop, copying, pasting, deletion, and import / export of individual items and inventories. Empty equipment slots display identifying icons.
-  - **Player inventory transfers:** Import / export all inventory contents, just the inventory and hotbar, or just the Ender Chest. Contents-only imports preserve other player data. A full player backup is also available.
+  - **Player inventory transfers:** Import / export all inventory contents, just the inventory and hotbar, or just the Ender Chest. Contents-only imports preserve other player data. A full player backup is also available. Export dialogs suggest editable filenames such as `Inventory and Hotbar.nbt`.
   - **Undo and Redo:** Press `Ctrl + Z` to undo an edit or `Ctrl + Y` to redo it. The editor remembers up to 20 edits and clears the history after a successful Save.
   - **Item editing:** Customize enchantments, names and lore, armor trims, banner and shield patterns, fireworks, and item NBT. Supported equipment can have its durability adjusted or restored, be made unbreakable, or be changed to another material while retaining its other item data. Items can also be marked to remain after death.
   - **Container editing:** Open supported containers stored within inventories, including nested containers and bundles. Preview selected chests (including double, trapped, and copper chests), barrels, shulker boxes, hoppers, dispensers, droppers, furnaces, brewing stands, and crafters. Direct editing is available for supported Overworld containers without loot tables; other readable containers may be preview-only.
@@ -26,7 +26,7 @@ Multi Tools extends Amulet Editor with tools for editing Minecraft worlds, inven
 ## Building and Block Editing
 
 - **Finder Replacer:** Search for blocks by name and properties, filter and select results, edit block data, and apply replacements. Includes a block-list helper and saving / loading search results.
-- **Material Counter:** Count blocks within a selection to estimate the materials used in a build.
+- **Material Counter:** Count blocks within a selection to estimate the materials used in a build. Sort results by selection order, name, or quantity, optionally exclude air, display readable names or groups of 64 blocks and the remainder, and export results as `TXT` or `CSV` without recounting.
 - **Shape Painter:** Paint blocks using configurable shapes, including circles, squares, domes, pyramids, walls, and tunnels. Some brush functions may be incomplete.
 - **Random Filler:** Fill selected areas with a mixture of blocks or replace specific blocks with randomized alternatives.
 - **Image Or Maps To Frames:** Import images, create map walls using regular or glow item frames, reuse existing maps, export map images, and manage stored map data.

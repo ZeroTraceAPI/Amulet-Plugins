@@ -14713,7 +14713,33 @@ class MaterialCounter(wx.Frame):
         self.text.SetBackgroundColour((0, 0, 0))
         self.text.SetFont(self.font)
 
-        self._sizer.Add(self.test, 0, wx.EXPAND | wx.ALL, pad)
+        self._materials = {}
+        self._export = wx.Button(self, label="Export")
+        self._export.Enable(False)
+        self._export.Bind(wx.EVT_BUTTON, self._export_results)
+        self._sort = wx.Choice(self, choices=["Selection order", "Name (A-Z)", "Count (high to low)", "Count (low to high)"])
+        self._sort.SetSelection(0)
+        self._sort.Bind(wx.EVT_CHOICE, self._update_output)
+        self._include_air = wx.CheckBox(self, label="Include air")
+        self._include_air.SetValue(True)
+        self._readable_names = wx.CheckBox(self, label="Readable names")
+        self._show_groups = wx.CheckBox(self, label="64-block groups")
+        self._show_groups.SetToolTip("Displays groups of 64 blocks and the remainder, not actual item stack limits.")
+        for control in (self._include_air, self._readable_names, self._show_groups):
+            control.Bind(wx.EVT_CHECKBOX, self._update_output)
+
+        actions = wx.BoxSizer(wx.HORIZONTAL)
+        actions.Add(self.test, 1, wx.EXPAND | wx.RIGHT, pad)
+        actions.Add(self._export, 0, wx.EXPAND)
+        options = wx.BoxSizer(wx.HORIZONTAL)
+        options.Add(self._sort, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, pad)
+        options.Add(self._include_air, 0, wx.ALIGN_CENTER_VERTICAL)
+        display = wx.BoxSizer(wx.HORIZONTAL)
+        display.Add(self._readable_names, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, pad)
+        display.Add(self._show_groups, 0, wx.ALIGN_CENTER_VERTICAL)
+        self._sizer.Add(actions, 0, wx.EXPAND | wx.ALL, pad)
+        self._sizer.Add(options, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, pad)
+        self._sizer.Add(display, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, pad)
         self._sizer.Add(
             self.text,
             1,
@@ -14721,37 +14747,153 @@ class MaterialCounter(wx.Frame):
             pad,
         )
 
-        self.SetMinSize(self.FromDIP(wx.Size(320, 250)))
+        self.SetMinSize(self.FromDIP(wx.Size(380, 300)))
         # Establishes the initial text viewport before the first native show / move event.
-        self.SetClientSize(self.FromDIP(wx.Size(380, 300)))
+        self.SetClientSize(self.FromDIP(wx.Size(400, 340)))
         self.Layout()
         self.CentreOnParent()
         _clamp_window_to_display(self)
 
     def _run_count(self, _):
-
         block_version = self.world.level_wrapper.version
+        version = ("universal", block_version)
+        dimension = self.canvas.dimension
+        get_block = self.world.get_version_block
+        materials = collections.defaultdict(int)
+        selection = self.canvas.selection.selection_group
+        boxes = selection.selection_boxes
+        if len(boxes) > 1:
+            boxes = selection.merge_boxes().selection_boxes
+        if self.platform == "bedrock":
+            materials = self._count_bedrock_materials(boxes, dimension, version)
+        else:
+            for box in boxes:
+                for x, y, z in box:
+                    name, ent = get_block(x, y, z, dimension, version)
+                    properties = name.properties
+                    clean_name = str(properties.get('material')).replace('None', '')
+                    clean_name += str(properties.get('plant_type')).replace('None', '')
+                    if clean_name != '':
+                        clean_name += ' '
+                    clean_name += name.base_name
+                    materials[clean_name] += 1
+        self._materials = materials
+        self._update_output()
+        self._export.Enable()
 
-        block_platform = "universal"
+    @staticmethod
+    def _material_label(block):
+        """Returns the material label using the existing block properties."""
+        properties = block.properties
+        label = str(properties.get('material')).replace('None', '')
+        label += str(properties.get('plant_type')).replace('None', '')
+        return (label + ' ' if label else '') + block.base_name
 
-        matrials = collections.defaultdict(list)
-        selection = self.canvas.selection.selection_group.selection_boxes
-        text = ''
+    def _count_bedrock_materials(self, boxes, dimension, version):
+        """Counts selected block states in batches and preserves their first-seen order."""
+        get_chunk = self.world.get_chunk
+        get_block = self.world.get_version_block
+        size = self.world.sub_chunk_size
+        materials = collections.defaultdict(int)
+        first_positions = {}
+        for box_index, box in enumerate(boxes):
+            if not box.volume:
+                continue
+            for (cx, cz), region in box.chunk_boxes(size):
+                if not region.volume:
+                    continue
+                chunk = get_chunk(cx, cz, dimension)
+                array = numpy.asarray(chunk.blocks[region.chunk_slice(cx, cz, size)])
+                flat = array.ravel()
+                origin = region.min
+                # Separates block entities from shared palette states so their data is included in translation.
+                entity_positions = [pos for pos in chunk.block_entities.keys() if pos in region]
+                if entity_positions:
+                    mask = numpy.ones(flat.size, dtype=bool)
+                    for x, y, z in entity_positions:
+                        index = ((x - origin[0]) * array.shape[1] + y - origin[1]) * array.shape[2] + z - origin[2]
+                        mask[index] = False
+                    indices = numpy.flatnonzero(mask)
+                    _, first, counts = numpy.unique(flat[mask], return_index=True, return_counts=True)
+                    first = indices[first]
+                else:
+                    _, first, counts = numpy.unique(flat, return_index=True, return_counts=True)
+                # Resolves one representative of each state through the existing version lookup.
+                for index, count in zip(first, counts):
+                    offset = numpy.unravel_index(int(index), array.shape)
+                    position = tuple(start + int(delta) for start, delta in zip(origin, offset))
+                    block, _ = get_block(*position, dimension, version)
+                    label = self._material_label(block)
+                    materials[label] += int(count)
+                    order = (box_index, *position)
+                    if label not in first_positions or order < first_positions[label]:
+                        first_positions[label] = order
+                for position in entity_positions:
+                    block, _ = get_block(*position, dimension, version)
+                    label = self._material_label(block)
+                    materials[label] += 1
+                    order = (box_index, *position)
+                    if label not in first_positions or order < first_positions[label]:
+                        first_positions[label] = order
+        return dict(sorted(materials.items(), key=lambda item: first_positions[item[0]]))
 
-        for g in selection:
-            for b in g:
-                name, ent = self.world.get_version_block(b[0], b[1], b[2], self.canvas.dimension,
-                                                         (block_platform, block_version))
-                clean_name = str(name.properties.get('material')).replace('None', '')
-                clean_name += str(name.properties.get('plant_type')).replace('None', '')
-                if clean_name != '':
-                    clean_name += ' '
-                clean_name += name.base_name
-                matrials[clean_name].append(clean_name)
-        for x in matrials.keys():
-            text += str(x) + " " + str(len(matrials[x])) + "\n"
+    def _result_rows(self):
+        """Returns the displayed material labels and counts in the selected order."""
+        rows = [(name, count) for name, count in self._materials.items()
+                if self._include_air.GetValue() or name not in ('air', 'cave_air', 'void_air')]
+        if self._readable_names.GetValue():
+            rows = [(name.replace('_', ' ').title(), count) for name, count in rows]
+        order = self._sort.GetSelection()
+        if order == 1:
+            rows.sort(key=lambda row: row[0].casefold())
+        elif order == 2:
+            rows.sort(key=lambda row: (-row[1], row[0].casefold()))
+        elif order == 3:
+            rows.sort(key=lambda row: (row[1], row[0].casefold()))
+        return rows
 
+    def _update_output(self, _=None):
+        """Updates the output from the counted materials without reading the world again."""
+        rows = self._result_rows()
+        if self._show_groups.GetValue():
+            text = ''.join(f"{name} {count} ({count // 64} x 64 + {count % 64})\n" for name, count in rows)
+        else:
+            text = ''.join(f"{name} {count}\n" for name, count in rows)
         self.text.SetValue(text)
+
+    def _export_results(self, _):
+        """Exports the displayed material counts as text or CSV."""
+        import csv
+
+        with wx.FileDialog(
+            self, "Export Material Count", defaultFile="Material Count.txt",
+            wildcard="Text files (*.txt)|*.txt|CSV files (*.csv)|*.csv",
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+        ) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            path = Path(dialog.GetPath())
+            extension = path.suffix.lower()
+            if extension not in ('.txt', '.csv'):
+                extension = '.csv' if dialog.GetFilterIndex() == 1 else '.txt'
+                path = Path(str(path) + extension)
+                if path.exists() and wx.MessageBox(
+                    "The file already exists. Replace it?", "Export Material Count",
+                    wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self,
+                ) != wx.YES:
+                    return
+        try:
+            if extension == '.csv':
+                groups = self._show_groups.GetValue()
+                with path.open('w', encoding='utf-8', newline='') as output:
+                    writer = csv.writer(output)
+                    writer.writerow(['Material', 'Count', 'Groups of 64', 'Remainder'] if groups else ['Material', 'Count'])
+                    for name, count in self._result_rows():
+                        writer.writerow([name, count, count // 64, count % 64] if groups else [name, count])
+            else:
+                path.write_text(self.text.GetValue(), encoding='utf-8')
+        except OSError as error:
+            wx.MessageBox(str(error), "Export Material Count", wx.OK | wx.ICON_ERROR, self)
 
 class ExportImportCostomDialog(wx.Dialog):
 
