@@ -4145,6 +4145,8 @@ _SELECTED_MACHINE_CONTAINERS = {
     "crafter": (9, frozenset(("Crafter", "minecraft:crafter"))),
 }
 
+for _lit_container in ("furnace", "blast_furnace", "smoker"):
+    _SELECTED_MACHINE_CONTAINERS["lit_" + _lit_container] = _SELECTED_MACHINE_CONTAINERS[_lit_container]
 
 _SELECTED_COPPER_CHESTS = frozenset((
     "copper_chest", "exposed_copper_chest", "weathered_copper_chest",
