@@ -9081,26 +9081,9 @@ class ItemTools:
     def open_container(self, event, item_name, editor, last_key):
 
         CLIP_BOARD.pop('COPY', None) # Clears copied-item state before opening the container.
-        title = self.Parent.Parent.GetTitle()
-
-        # Resolves and validates the slot number.
-
         last_key, slot = self.Get_slot_map_key()
-        keys = self.editor.keys + [last_key]
-        current_nbt = self.editor.selected_player[keys]
 
-        if any(ct in title for ct in CONTAINER_TYPES):
-            if len(current_nbt) > 0:
-                for i, x in enumerate(current_nbt):
-                    if x['Slot'].py_int == slot:
-                        slot = i
-
-        current_nbt = current_nbt[slot]
-
-        namespace = "minecraft:"
-
-        # Inspects the container entry after resolving the slot and parent data.
-
+        # Preserves the displayed slot in the NBT path rather than converting it to a list index.
         for keyword, (list_key, title) in CONTAINERS.items():
 
             data_name = item_name.lower()

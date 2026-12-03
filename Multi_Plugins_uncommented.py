@@ -8729,21 +8729,7 @@ class ItemTools:
     def open_container(self, event, item_name, editor, last_key):
 
         CLIP_BOARD.pop('COPY', None)
-        title = self.Parent.Parent.GetTitle()
-
         last_key, slot = self.Get_slot_map_key()
-        keys = self.editor.keys + [last_key]
-        current_nbt = self.editor.selected_player[keys]
-
-        if any(ct in title for ct in CONTAINER_TYPES):
-            if len(current_nbt) > 0:
-                for i, x in enumerate(current_nbt):
-                    if x['Slot'].py_int == slot:
-                        slot = i
-
-        current_nbt = current_nbt[slot]
-
-        namespace = "minecraft:"
 
         for keyword, (list_key, title) in CONTAINERS.items():
 
