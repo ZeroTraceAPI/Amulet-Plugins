@@ -14746,7 +14746,7 @@ class MaterialCounter(wx.Frame):
         selection = self.canvas.selection.selection_group
         boxes = selection.selection_boxes
         if len(boxes) > 1:
-            boxes = selection.merge_boxes().selection_boxes
+            boxes = self._non_overlapping_boxes(boxes)
         if self.platform == "bedrock":
             materials = self._count_bedrock_materials(boxes, dimension, version)
         else:
@@ -14763,6 +14763,21 @@ class MaterialCounter(wx.Frame):
         self._materials = materials
         self._update_output()
         self._export.Enable()
+
+    @staticmethod
+    def _non_overlapping_boxes(boxes):
+        """Returns disjoint selection regions so each selected block is counted once."""
+        result = []
+        for box in boxes:
+            if not box.volume:
+                continue
+            remaining = [box]
+            for previous in result:
+                remaining = [part for region in remaining for part in region.subtract(previous).selection_boxes]
+                if not remaining:
+                    break
+            result.extend(remaining)
+        return result
 
     @staticmethod
     def _material_label(block):
