@@ -6019,7 +6019,11 @@ class InventoryEditor(wx.Frame):
                 items = ListTag([CompoundTag({
                     'Name': StringTag(''), 'Count': ByteTag(0), 'Damage': ShortTag(0)
                 }) for _ in range(fixed)])
-            if fixed and len(items) != fixed:
+            # Minecraft Bedrock Edition player data can include an additional Armor record beyond the four displayed slots.
+            if key == 'Armor':
+                if len(items) not in (fixed, fixed + 1):
+                    raise ValueError(f"The {key} list must contain {fixed} or {fixed + 1} equipment records.")
+            elif fixed and len(items) != fixed:
                 raise ValueError(f"The {key} list must contain {fixed} equipment slots.")
             slots = set()
             for item in items:
@@ -6039,6 +6043,13 @@ class InventoryEditor(wx.Frame):
         label, keys = scope
         try:
             contents = self._player_contents(record.get(self._contents_file_key, record), keys)
+            # Preserves an additional Armor record when the imported file contains only the four visible slots.
+            if 'Armor' in contents:
+                armor = contents['Armor']
+                current_armor = self.selected_player[[]].get('Armor')
+                if (len(armor) == self._equipment_slots['Armor'] and isinstance(current_armor, ListTag)
+                        and len(current_armor) == len(armor) + 1):
+                    armor.append(copy.deepcopy(current_armor[-1]))
             replacements = {(key,): self._inventory_snapshot_bytes(items) for key, items in contents.items()}
         except Exception as error:
             wx.MessageBox(f"Could not import the selected contents.\n\nDetails: {error}", title,
@@ -11362,7 +11373,7 @@ class ResetVaults():
                                 written_records += 1
                                 cleared_lists += pending_lists
                 except Exception as error:
-                    failures.append((cx, cz, "Java chunk update", type(error).__name__))
+                    failures.append((cx, cz, "Java Edition chunk update", type(error).__name__))
 
         message = (f"Scanned {processed} chunk(s) in {self.canvas.dimension}.\n"
                    f"Completed {written_records} block-entity / chunk writes.\n"
@@ -11444,7 +11455,7 @@ class ChunkManager:
                 for k in self.chunks.keys() for x, z in [struct.unpack('<ii', k[0:8])]
             }
             return selection_map
-        else:  # "java"
+        else:  # Java Edition
             selection_map = {
                 (x, z): SelectionBox((x * 16, self.y_range[0], z * 16), (x * 16 + 16, self.y_range[1], z * 16 + 16))
                 for k in self.chunks.keys() for x, z in [k]
@@ -11875,7 +11886,7 @@ class ChunkManager:
                         self.level_db.put(k, d['digp_data'])
                         for a, e in d['actorprefix_dict'].items():
                             self.level_db.put(a, e)
-        else:  # java
+        else:  # Java Edition
             region_file_ready = collections.defaultdict(list)
             self.world.level_wrapper.root_tag['Data']['DataVersion'] = IntTag(2860)
             self.world.level_wrapper.root_tag['Data']['Version'] = CompoundTag(
@@ -13695,7 +13706,7 @@ class Inventory(wx.Frame):
 
         platform = self.world.level_wrapper.platform
         if platform != "bedrock" and selected_player == '~local_player':
-            # Java local-player data lives in level.dat rather than a removable
+            # Java Edition local-player data lives in level.dat rather than a removable
             # player-data file, so local-player deletion is prohibited.
             wx.MessageBox("The local player cannot be removed with this tool.",
                           "Remove Player Unavailable", wx.OK | wx.ICON_INFORMATION, self)
@@ -16253,7 +16264,7 @@ class Java(wx.Panel):
             rcords[(rx, rz)].append((xc, xz))
 
         for rx, rz in rcords.keys():
-            path = self.world.level_wrapper.path  # Java world path
+            path = self.world.level_wrapper.path  # Java Edition world path
             entitiesPath = self.get_dim_vpath_java_dir(rx, rz)  # full path for file
             file_exists = exists(entitiesPath)
             if file_exists:
@@ -16362,7 +16373,7 @@ class Java(wx.Panel):
                     self.Entities_region.put_chunk_data(cx % 32, cz % 32, new_data)
                     self.Entities_region.save()
                 else:
-                    print("java version would leave hole in world , file")
+                    print("This Java Edition version requires an existing chunk.")
         else:
             if self.world.level_wrapper.version >= 2730:
                 self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz), create=True)
@@ -16375,7 +16386,7 @@ class Java(wx.Panel):
                 self.Entities_region.save()
                 print(f'SAVED CHUNK NEW FILE file r.{rx}, {rz} Chunk: {cx}, {cz}')
             else:
-                print("java version would leave hole in world, No file")
+                print("This Java Edition version requires an existing region file.")
 
         self.world.save()
         self._load_entitie_data(event, False, self.get_all_flag)
@@ -16519,7 +16530,7 @@ class Java(wx.Panel):
                     else:
                         mc_id = new_data.get('id')
                         print(f'NO CHUNK DATA file r.{rx}, {rz} Chunk: {cx} , {cz} , pos: {(x, y, z)} , id: {mc_id}')
-                        # Older Java data versions need an existing chunk to hold entities.
+                        # Older Java Edition data versions need an existing chunk to hold entities.
                         # Avoids creating an invalid standalone entity record.
 
             self.canvas.run_operation(lambda: self._refresh_chunk_now(self.canvas.dimension, self.world, cx, cz))
@@ -16622,7 +16633,7 @@ class Java(wx.Panel):
 
     def _export_ALL_nbt(self, _):
         wx.MessageBox("Remind me", "To implement this, "
-                                   "Java already has all entities in NBT", wx.OK | wx.ICON_INFORMATION)
+                                   "Java Edition already has all entities in NBT", wx.OK | wx.ICON_INFORMATION)
 
     def _export_nbt(self, _):
         entities = ListTag([])
@@ -16841,7 +16852,7 @@ class Java(wx.Panel):
     def set_entities_nbt(self, entities_list):
         entcnt = 0
         if self.world.level_wrapper.platform == "java":
-            path = self.world.level_wrapper.path  # Java world path
+            path = self.world.level_wrapper.path  # Java Edition world path
             self.version_path = ""
             if self.world.level_wrapper.version >= 2730:
                 self.version_path = "entities"
@@ -16894,7 +16905,7 @@ class Java(wx.Panel):
                         else:
                             print(
                                 f'4 NO CHUNK DATA file r.{rx}, {rz} Chunk: {cx} , {cz} ')
-                            # Older Java data versions need an existing chunk to hold entities.
+                            # Older Java Edition data versions need an existing chunk to hold entities.
                         # Avoids creating an invalid standalone entity record.
                 else:
                     if self.world.level_wrapper.version >= 2730:
@@ -19553,7 +19564,7 @@ class JavaMapData:
         for v in self.maps_tobe:
             cnt += 1
             stop = self.progress.progress_bar(total, cnt, update_interval=1,
-                                              title="Converting Image to Java Image Preview",
+                                              title="Converting Image to Java Edition Preview",
                                               text=f"Processing...")
             if stop:
                 return
@@ -20351,7 +20362,7 @@ class BedrockMapData:
         self.load_all_maps()
 
     def convert_images(self):
-        pass  # holder for java
+        pass  # Holder for Java Edition
 
     def get_cmap_list_of_map_images(self, cmap):
         nbt = self.custom_map[cmap]
@@ -22769,7 +22780,7 @@ class HardCodedSpawns(wx.Frame):
 
         if self.world.level_wrapper.platform == "java":
             wx.MessageBox(
-                "Java Not Supported",
+                "Java Edition is not supported.",
                 "Not Supported",
                 wx.OK | wx.ICON_INFORMATION,
             )
@@ -23403,7 +23414,7 @@ class BufferWorldTool(wx.Frame):
             self.new_raw_level.close(compact=False)
             folder = world_buffer_f.split("/")[-1]
             self.Onmsgbox("World is Ready to open and to pull chunks", f"Created {folder}")
-        else:  # java
+        else:  # Java Edition
             pathlocal = os.getenv('APPDATA')
             pathname = ''
             mc_path = ''.join([pathlocal,
@@ -23507,7 +23518,7 @@ class BufferWorldTool(wx.Frame):
 
                 self.level_db.put(b'~local_player', player_d)
                 self.raw_level.close(compact=False)
-        else:  # java
+        else:  # Java Edition
             if exists(self.world.level_wrapper.path + '/main_dir.txt'):
                 with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
                     self.world_location = d.read()
@@ -23623,7 +23634,7 @@ class BufferWorldTool(wx.Frame):
                                 self.raw_level.put(k, v)
                 self.raw_level.close(compact=False)
                 self.Onmsgbox("Chunks Saved to Source", f"Chunks Saved {the_chunks}")
-            else:  # java
+            else:  # Java Edition
                 buffer_world = ''.join(self.world.level_wrapper.path + "/" + self.get_dim_path_name())
                 os.system(f"cp -rf \"{buffer_world}\" \"{self.world_location}\"")
                 self.Onmsgbox("Chunks Saved to Source", f"Copied {buffer_world} to {source_world}")
@@ -23713,7 +23724,7 @@ class BufferWorldTool(wx.Frame):
                     self.level_db.put(k, v)
                 self.raw_level.close(compact=False)
                 self.Onmsgbox("Entities Added", f"All Entities from source world are now in this world.")
-        else:  # java
+        else:  # Java Edition
             if exists(self.world.level_wrapper.path + '/main_dir.txt'):
                 with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
                     self.world_location = d.read()
@@ -23756,7 +23767,7 @@ class BufferWorldTool(wx.Frame):
 
                     self.raw_level.close(compact=False)
                     self.Onmsgbox("Done", "Entities Have been copied back to source world")
-            else:  # java
+            else:  # Java Edition
                 if exists(self.world.level_wrapper.path + '/main_dir.txt'):
                     with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
                         self.world_location = d.read()
@@ -24486,7 +24497,7 @@ class BlendingWindow(wx.Frame):
                 "The Overworld:\n "
                 "Requires at least one chunk border of deleted chunks. Blending happens when existing terrain blends in with seed "
                 "generated terrain. Water surrounds if below 62 and the cut off is 255.\n"
-                "The Nether:  !Untested In Java\n"
+                "The Nether (Java Edition compatibility has not been verified):\n"
                 "You will want chunks to be around your builds. Not really blending, but it looks better than 16x16 flat walls.  "
                 "The End:\n"
                 "Has not been updated yet and does not appear to have any blending options as of yet.\n"

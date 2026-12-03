@@ -5787,7 +5787,10 @@ class InventoryEditor(wx.Frame):
                 items = ListTag([CompoundTag({
                     'Name': StringTag(''), 'Count': ByteTag(0), 'Damage': ShortTag(0)
                 }) for _ in range(fixed)])
-            if fixed and len(items) != fixed:
+            if key == 'Armor':
+                if len(items) not in (fixed, fixed + 1):
+                    raise ValueError(f"The {key} list must contain {fixed} or {fixed + 1} equipment records.")
+            elif fixed and len(items) != fixed:
                 raise ValueError(f"The {key} list must contain {fixed} equipment slots.")
             slots = set()
             for item in items:
@@ -5806,6 +5809,12 @@ class InventoryEditor(wx.Frame):
         label, keys = scope
         try:
             contents = self._player_contents(record.get(self._contents_file_key, record), keys)
+            if 'Armor' in contents:
+                armor = contents['Armor']
+                current_armor = self.selected_player[[]].get('Armor')
+                if (len(armor) == self._equipment_slots['Armor'] and isinstance(current_armor, ListTag)
+                        and len(current_armor) == len(armor) + 1):
+                    armor.append(copy.deepcopy(current_armor[-1]))
             replacements = {(key,): self._inventory_snapshot_bytes(items) for key, items in contents.items()}
         except Exception as error:
             wx.MessageBox(f"Could not import the selected contents.\n\nDetails: {error}", title,
@@ -10929,7 +10938,7 @@ class ResetVaults():
                                 written_records += 1
                                 cleared_lists += pending_lists
                 except Exception as error:
-                    failures.append((cx, cz, "Java chunk update", type(error).__name__))
+                    failures.append((cx, cz, "Java Edition chunk update", type(error).__name__))
 
         message = (f"Scanned {processed} chunk(s) in {self.canvas.dimension}.\n"
                    f"Completed {written_records} block-entity / chunk writes.\n"
@@ -15901,7 +15910,7 @@ class Java(wx.Panel):
                     self.Entities_region.put_chunk_data(cx % 32, cz % 32, new_data)
                     self.Entities_region.save()
                 else:
-                    print("java version would leave hole in world , file")
+                    print("This Java Edition version requires an existing chunk.")
         else:
             if self.world.level_wrapper.version >= 2730:
                 self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz), create=True)
@@ -15914,7 +15923,7 @@ class Java(wx.Panel):
                 self.Entities_region.save()
                 print(f'SAVED CHUNK NEW FILE file r.{rx}, {rz} Chunk: {cx}, {cz}')
             else:
-                print("java version would leave hole in world, No file")
+                print("This Java Edition version requires an existing region file.")
 
         self.world.save()
         self._load_entitie_data(event, False, self.get_all_flag)
@@ -16159,7 +16168,7 @@ class Java(wx.Panel):
 
     def _export_ALL_nbt(self, _):
         wx.MessageBox("Remind me", "To implement this, "
-                                   "Java already has all entities in NBT", wx.OK | wx.ICON_INFORMATION)
+                                   "Java Edition already has all entities in NBT", wx.OK | wx.ICON_INFORMATION)
 
     def _export_nbt(self, _):
         entities = ListTag([])
@@ -19047,7 +19056,7 @@ class JavaMapData:
         for v in self.maps_tobe:
             cnt += 1
             stop = self.progress.progress_bar(total, cnt, update_interval=1,
-                                              title="Converting Image to Java Image Preview",
+                                              title="Converting Image to Java Edition Preview",
                                               text=f"Processing...")
             if stop:
                 return
@@ -22238,7 +22247,7 @@ class HardCodedSpawns(wx.Frame):
 
         if self.world.level_wrapper.platform == "java":
             wx.MessageBox(
-                "Java Not Supported",
+                "Java Edition is not supported.",
                 "Not Supported",
                 wx.OK | wx.ICON_INFORMATION,
             )
@@ -23950,7 +23959,7 @@ class BlendingWindow(wx.Frame):
                 "The Overworld:\n "
                 "Requires at least one chunk border of deleted chunks. Blending happens when existing terrain blends in with seed "
                 "generated terrain. Water surrounds if below 62 and the cut off is 255.\n"
-                "The Nether:  !Untested In Java\n"
+                "The Nether (Java Edition compatibility has not been verified):\n"
                 "You will want chunks to be around your builds. Not really blending, but it looks better than 16x16 flat walls.  "
                 "The End:\n"
                 "Has not been updated yet and does not appear to have any blending options as of yet.\n"
