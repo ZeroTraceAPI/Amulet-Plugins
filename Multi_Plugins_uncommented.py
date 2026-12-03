@@ -5443,6 +5443,10 @@ class InventoryEditor(wx.Frame):
         initial_gap = _ui_metric(self, 5, 8)
         self.grid_sizer = wx.GridSizer(4, 9, initial_gap, initial_gap)
         self.populate_grid()
+        for editor in self._inventory_editors():
+            if editor is not self and editor.inventory is self.inventory and editor.keys == self.keys:
+                for key in self.slot_map.keys() & editor.slot_map.keys():
+                    self.slot_map[key].SetValue(editor.slot_map[key].count_box.GetValue())
         self.scroll_panel.SetSizer(self.grid_sizer)
         outer_pad = _ui_metric(self, 4, 8)
         main_vbox.Add(self.scroll_panel, 1, wx.EXPAND | wx.ALL, outer_pad)
@@ -5465,6 +5469,67 @@ class InventoryEditor(wx.Frame):
                     and window.selected_player is self.selected_player
                     and not window.IsBeingDeleted()):
                 yield window
+
+    def _matching_slot_controls(self, key):
+        for editor in self._inventory_editors():
+            if editor.inventory is self.inventory and editor.keys == self.keys:
+                control = editor.slot_map.get(key)
+                if control is not None:
+                    yield control
+
+    def _sync_inventory_views(self, changed, counts):
+        groups = {}
+        for ref, before in counts.items():
+            control = ref()
+            if control and not control.IsBeingDeleted():
+                key, slot = control.Get_slot_map_key()
+                path = (*control.editor.keys, key)
+                groups.setdefault((id(control.editor.inventory), path, slot), []).append((control, before))
+        previous_lists = {}
+        for (_, path, slot), controls in groups.items():
+            if len(controls) < 2:
+                continue
+            values = [control.count_box.GetValue() for control, before in controls
+                      if control.count_box.GetValue() != before]
+            if path not in changed:
+                if values:
+                    for control, _ in controls:
+                        control.SetValue(values[0])
+                continue
+            if path not in previous_lists:
+                snapshot = changed[path]
+                previous_lists[path] = (load(snapshot, compressed=False, little_endian=True,
+                                             string_decoder=utf8_escape_decoder).tag
+                                        if snapshot is not None else ListTag())
+            previous = previous_lists[path]
+            index = _inventory_item_index(previous, slot, path)
+            old = previous[index] if index is not None else None
+            control = controls[0][0]
+            item = control.editor._displayed_slot_item(path[-1], slot)
+            if old is item or (old is not None and item is not None and old == item):
+                if values:
+                    for control, _ in controls:
+                        control.SetValue(values[0])
+                continue
+            _, item_id, name, count, item = control.editor._inventory_slot_display(control, item)
+            if item_id and values:
+                count = values[0]
+            elif (item_id and old is not None and old.get('Name') == item.get('Name')
+                  and old.get('Count') == item.get('Count')):
+                count = controls[0][0].count_box.GetValue()
+            for control, _ in controls:
+                if not item_id:
+                    if control.button.GetName() != 'Empty' or control.count_box.GetValue() != '0':
+                        control.delete_slot()
+                    continue
+                control.SetValue(count)
+                control.SetTagData(item)
+                control.SetLabelText(item_id)
+                if control.button.GetName() != item_id:
+                    control.button.SetName(item_id)
+                    control.editor._refresh_slot_display(control, item_id, name)
+                else:
+                    control._refresh_item_tooltip()
 
     def _append_transfer_menus(self, menu):
         scope = self._default_transfer_scope()
@@ -5525,6 +5590,7 @@ class InventoryEditor(wx.Frame):
         data, counts = snapshot
         current = self._inventory_snapshots(data)
         changed = {path: before for path, before in data.items() if before != current[path]}
+        self._sync_inventory_views(changed, counts)
         if not changed:
             counts = {ref: before for ref, before in counts.items()
                       if (control := ref()) and control.count_box.GetValue() != before}
@@ -5571,8 +5637,10 @@ class InventoryEditor(wx.Frame):
                 self._restore_inventory_snapshot(data)
             for ref in current_counts:
                 control = ref()
-                if control and not control.IsBeingDeleted() and control.count_box.GetValue() != counts[ref]:
-                    control.SetValue(counts[ref])
+                if control and not control.IsBeingDeleted():
+                    for peer in control.editor._matching_slot_controls(control.Get_slot_map_key()):
+                        if peer.count_box.GetValue() != counts[ref]:
+                            peer.SetValue(counts[ref])
             history.pop()
             if data or current_counts:
                 opposite.append((current_data, current_counts))
@@ -6097,6 +6165,11 @@ class InventoryEditor(wx.Frame):
             self.scroll_panel.Refresh()
 
     def save_button(self, event):
+        shared_view = any(editor is not self and editor.inventory is self.inventory
+                          and any(key in editor.slot_map for key in self.slot_map)
+                          for editor in self._inventory_editors())
+        if shared_view:
+            data, counts = self._capture_inventory_undo(*(self.keys + [key] for key, _ in self.slot_map))
         def find_key_by_value(dictionary, target_value):
             for key, value in dictionary.items():
                 if value == target_value:
@@ -6125,7 +6198,10 @@ class InventoryEditor(wx.Frame):
                         current[item_index]['Damage'] = ShortTag(key_val)
                         current[item_index]['Name'] = StringTag(item_name.replace(color+"_", ""))
             current[item_index]['Count'] = x.GetValue()
-
+        if shared_view:
+            current = self._inventory_snapshots(data)
+            self._sync_inventory_views({path: before for path, before in data.items()
+                                        if before != current[path]}, counts)
         self.selected_player.save_player()
 
         self.selected_player.clear_inventory_history()
@@ -6563,10 +6639,26 @@ class SelectedContainerStaging(PlayersData.Player):
 
 class SelectedContainerInventoryEditor(InventoryEditor):
 
+    @staticmethod
+    def _container_target(snapshot):
+        locations = (tuple(sorted(half["location"] for half in snapshot["double_halves"]))
+                     if snapshot.get("is_double") else (snapshot["location"],))
+        return snapshot["dimension"], locations
+
     def __init__(self, parent, snapshot):
         self.container_snapshot = snapshot
         self.container_world = parent.parent.world
-        self._container_staging = SelectedContainerStaging(snapshot, self.container_world)
+        target = self._container_target(snapshot)
+        for editor in wx.GetTopLevelWindows():
+            if (isinstance(editor, SelectedContainerInventoryEditor)
+                    and not editor.IsBeingDeleted()
+                    and editor.container_world is self.container_world
+                    and self._container_target(editor.container_snapshot) == target):
+                self.container_snapshot = editor.container_snapshot
+                self._container_staging = editor._container_staging
+                break
+        else:
+            self._container_staging = SelectedContainerStaging(snapshot, self.container_world)
         name = snapshot["block_name"].replace("_", " ").title()
         if snapshot.get("is_double"):
             name = "Double Chest"
@@ -6627,6 +6719,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
         return updates
 
     def save_button(self, event):
+        self._record_focused_count_edit()
         try:
             updates = self._pending_container_slots()
         except (ValueError, KeyError, AttributeError) as error:
@@ -6664,7 +6757,20 @@ class SelectedContainerInventoryEditor(InventoryEditor):
                 f"{type(error).__name__}: {error}. Reopen the world before another save.",
                 "Container Refresh Error", wx.OK | wx.ICON_ERROR, self)
             return
-        self._container_staging.player_data["Items"] = copy.deepcopy(saved_items)
+        data, counts = self._capture_inventory_undo(['Items'])
+        staged = self._container_staging.items_by_slot(self._container_staging.player_data["Items"])
+        items = []
+        for saved in saved_items:
+            item = staged.get(saved["Slot"].py_int)
+            if item is None:
+                item = copy.deepcopy(saved)
+            else:
+                item["Count"] = saved["Count"]
+            items.append(item)
+        self._container_staging.player_data["Items"] = ListTag(items)
+        current = self._inventory_snapshots(data)
+        self._sync_inventory_views({path: before for path, before in data.items()
+                                    if before != current[path]}, counts)
         self.selected_player.clear_inventory_history()
         self.SetTitle(f"{self._container_title} / Saved {count} slot(s)")
         try:
@@ -8067,15 +8173,7 @@ class ItemTools:
             if wx.MessageBox("Replace the item in the selected slot? Changes remain in memory until the inventory is saved.",
                              "Import Item", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, editor) != wx.YES:
                 return
-        placed = self._place_item(_self, item)
-        key = _self.Get_slot_map_key()
-        for window in wx.GetTopLevelWindows():
-            if (window is not editor and isinstance(window, InventoryEditor)
-                    and window.selected_player is editor.selected_player and not window.IsBeingDeleted()
-                    and window.inventory is editor.inventory):
-                control = window.slot_map.get(key)
-                if control is not None:
-                    self._refresh_placed_item(control, *placed)
+        self._place_item(_self, item)
 
     def delete_slot(self, _self):
         key, slot = _self.Get_slot_map_key()
@@ -9648,8 +9746,11 @@ class IconButton(wx.Panel):
     def _record_count_edit(self):
         value = self.count_box.GetValue()
         if value != self._recorded_count:
-            self.editor.selected_player.record_inventory_edit({}, {weakref.ref(self): self._recorded_count})
-            self._recorded_count = value
+            counts = {weakref.ref(peer): peer._recorded_count
+                      for peer in self.editor._matching_slot_controls(self.Get_slot_map_key())}
+            self.editor.selected_player.record_inventory_edit({}, counts)
+            for ref in counts:
+                ref().SetValue(value)
 
     def handle_button_click(self, button):
         if self.dragging:
@@ -10276,7 +10377,7 @@ class RemapVillagers(wx.Frame):
         self.re_cal.SetToolTip("Village rebuilding is unavailable. Export and restore of village sync data remain available.")
         self.save_villager = wx.Button(self, label="Export Village\nSync Data")
         self.restore_villager = wx.Button(self, label="Restore Village\nSync Data")
-        self.repair_digest = wx.Button(self, label="Experimental Repair\nVillager Chunk Data")
+        self.repair_digest = wx.Button(self, label="Check Villager\nChunk Data")
         for button in (self.re_cal, self.save_villager, self.restore_villager,
                        self.repair_digest):
             button.SetMinSize(self.FromDIP(wx.Size(230, 50)))
@@ -14466,7 +14567,7 @@ class ExportImportCostomDialog(wx.Dialog):
         self.selected_chunks = wx.RadioButton(panel, label='Selected Chunks .snbt list')
         self.all_chunks = wx.RadioButton(panel, label='ALL Chunks .snbt list')
         self.nbt_file_option = wx.RadioButton(panel, label='NBT Structure File')
-        self.all_entities_nbt = wx.RadioButton(panel, label='ALL Entities NBT ')
+        self.all_entities_nbt = wx.RadioButton(panel, label='All NBT (Unavailable)')
         static_box_sizer.Add(self.selected_chunks)
         static_box_sizer.Add(self.all_chunks)
         static_box_sizer.Add(self.nbt_file_option)
@@ -14703,7 +14804,7 @@ class BedRock(wx.Panel):
         EntitiePlugin.Onmsgbox(self, "Deleted ", f"Entities from {sel_res_text}")
 
     def _export_ALL_nbt(self, _):
-        wx.MessageBox("Coming Soon", "Remind me", wx.OK | wx.ICON_INFORMATION)
+        wx.MessageBox("Exporting all entities as one NBT file is unavailable.", "Export Unavailable", wx.OK | wx.ICON_INFORMATION)
 
     def _exp_entitie_data(self, _):
         dlg = ExportImportCostomDialog(None)
@@ -16167,8 +16268,8 @@ class Java(wx.Panel):
                                "The operation has completed without error:\n Save world to see the changes")
 
     def _export_ALL_nbt(self, _):
-        wx.MessageBox("Remind me", "To implement this, "
-                                   "Java Edition already has all entities in NBT", wx.OK | wx.ICON_INFORMATION)
+        wx.MessageBox("Exporting all entities as one NBT file is unavailable in Java Edition.",
+                      "Export Unavailable", wx.OK | wx.ICON_INFORMATION)
 
     def _export_nbt(self, _):
         entities = ListTag([])
@@ -23959,10 +24060,10 @@ class BlendingWindow(wx.Frame):
                 "The Overworld:\n "
                 "Requires at least one chunk border of deleted chunks. Blending happens when existing terrain blends in with seed "
                 "generated terrain. Water surrounds if below 62 and the cut off is 255.\n"
-                "The Nether (Java Edition compatibility has not been verified):\n"
-                "You will want chunks to be around your builds. Not really blending, but it looks better than 16x16 flat walls.  "
-                "The End:\n"
-                "Has not been updated yet and does not appear to have any blending options as of yet.\n"
+                "The Nether (Bedrock Edition):\n"
+                "Leave chunks around builds to help round off flat chunk walls. Nether biome blending is not supported in Bedrock Edition. Results are not guaranteed in Java Edition.\n"
+                "The End (Bedrock Edition):\n"
+                "Terrain blending is unavailable in this dimension.\n"
                 "Blending does not require a seed change,\n"
                 "A simple biome change, pasted in chunks, higher terrain blocks or structures (Recalculate Heightmap)\n"
                 "Terrain blocks are also required for the overworld. It will blend from them, it won't blend from non-terrain type blocks"
@@ -24437,7 +24538,7 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._inventory_editor,
-                      "Inventory Editor only supports the latest version.\n"
+                      "Inventory Editor is intended for current Minecraft Bedrock Edition worlds.\n"
                       "Supports editing armor trims, fireworks, enchantments and more.\n"
                       "The left-click menu selects blocks and filters large menus.\n"
                       "Large menus may take a few seconds to load initially but are fast afterward.\n"

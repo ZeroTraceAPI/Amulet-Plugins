@@ -2893,7 +2893,7 @@ def get_item_type(item_id):
     ]
     return next((t for t in types if t in item_id), "Not in list")
 
-def check_set_default_book(bedrock_id): #Checks and sets the book data
+def check_set_default_book(bedrock_id): # Checks and sets the book data.
     if "enchanted_book:" in str(bedrock_id):
         tag_key = int(str(bedrock_id).split(':')[1])
         selected = enchanted_books_map[tag_key]
@@ -3537,7 +3537,7 @@ class IconResources:
             self.highres_atlas_path = None
 
             # Loads the item atlas strictly from local plugin resources.
-            # This fork intentionally performs no automatic network fallback.
+            # Atlas loading does not download files automatically.
             json_path = get_resource_path("data/item_atlas.json")
             if json_path is None:
                 searched = "\n".join(
@@ -5652,6 +5652,10 @@ class InventoryEditor(wx.Frame):
         initial_gap = _ui_metric(self, 5, 8)
         self.grid_sizer = wx.GridSizer(4, 9, initial_gap, initial_gap)
         self.populate_grid()
+        for editor in self._inventory_editors():
+            if editor is not self and editor.inventory is self.inventory and editor.keys == self.keys:
+                for key in self.slot_map.keys() & editor.slot_map.keys():
+                    self.slot_map[key].SetValue(editor.slot_map[key].count_box.GetValue())
         self.scroll_panel.SetSizer(self.grid_sizer)
         outer_pad = _ui_metric(self, 4, 8)
         main_vbox.Add(self.scroll_panel, 1, wx.EXPAND | wx.ALL, outer_pad)
@@ -5675,6 +5679,70 @@ class InventoryEditor(wx.Frame):
                     and window.selected_player is self.selected_player
                     and not window.IsBeingDeleted()):
                 yield window
+
+    def _matching_slot_controls(self, key):
+        """Finds controls displaying the same slot of the shared inventory."""
+        for editor in self._inventory_editors():
+            if editor.inventory is self.inventory and editor.keys == self.keys:
+                control = editor.slot_map.get(key)
+                if control is not None:
+                    yield control
+
+    def _sync_inventory_views(self, changed, counts):
+        """Refreshes changed slots in matching inventory views while retaining unrelated count edits."""
+        groups = {}
+        for ref, before in counts.items():
+            control = ref()
+            if control and not control.IsBeingDeleted():
+                key, slot = control.Get_slot_map_key()
+                path = (*control.editor.keys, key)
+                groups.setdefault((id(control.editor.inventory), path, slot), []).append((control, before))
+        # Compares each shared slot with its previous contents so unrelated edits stay intact.
+        previous_lists = {}
+        for (_, path, slot), controls in groups.items():
+            if len(controls) < 2:
+                continue
+            values = [control.count_box.GetValue() for control, before in controls
+                      if control.count_box.GetValue() != before]
+            if path not in changed:
+                if values:
+                    for control, _ in controls:
+                        control.SetValue(values[0])
+                continue
+            if path not in previous_lists:
+                snapshot = changed[path]
+                previous_lists[path] = (load(snapshot, compressed=False, little_endian=True,
+                                             string_decoder=utf8_escape_decoder).tag
+                                        if snapshot is not None else ListTag())
+            previous = previous_lists[path]
+            index = _inventory_item_index(previous, slot, path)
+            old = previous[index] if index is not None else None
+            control = controls[0][0]
+            item = control.editor._displayed_slot_item(path[-1], slot)
+            if old is item or (old is not None and item is not None and old == item):
+                if values:
+                    for control, _ in controls:
+                        control.SetValue(values[0])
+                continue
+            _, item_id, name, count, item = control.editor._inventory_slot_display(control, item)
+            if item_id and values:
+                count = values[0]
+            elif (item_id and old is not None and old.get('Name') == item.get('Name')
+                  and old.get('Count') == item.get('Count')):
+                count = controls[0][0].count_box.GetValue()
+            for control, _ in controls:
+                if not item_id:
+                    if control.button.GetName() != 'Empty' or control.count_box.GetValue() != '0':
+                        control.delete_slot()
+                    continue
+                control.SetValue(count)
+                control.SetTagData(item)
+                control.SetLabelText(item_id)
+                if control.button.GetName() != item_id:
+                    control.button.SetName(item_id)
+                    control.editor._refresh_slot_display(control, item_id, name)
+                else:
+                    control._refresh_item_tooltip()
 
     def _append_transfer_menus(self, menu):
         """Shows the import and export choices for this inventory window."""
@@ -5743,6 +5811,7 @@ class InventoryEditor(wx.Frame):
         data, counts = snapshot
         current = self._inventory_snapshots(data)
         changed = {path: before for path, before in data.items() if before != current[path]}
+        self._sync_inventory_views(changed, counts)
         if not changed:
             counts = {ref: before for ref, before in counts.items()
                       if (control := ref()) and control.count_box.GetValue() != before}
@@ -5787,15 +5856,17 @@ class InventoryEditor(wx.Frame):
         while history:
             data, counts = history[-1]
             current_data = self._inventory_snapshots(data)
-            # Count text belongs to its window and can only be restored while that window is open.
+            # Restores count text in matching views while the recorded control remains open.
             current_counts = {ref: control.count_box.GetValue() for ref in counts
                               if (control := ref()) and not control.IsBeingDeleted()}
             if data:
                 self._restore_inventory_snapshot(data)
             for ref in current_counts:
                 control = ref()
-                if control and not control.IsBeingDeleted() and control.count_box.GetValue() != counts[ref]:
-                    control.SetValue(counts[ref])
+                if control and not control.IsBeingDeleted():
+                    for peer in control.editor._matching_slot_controls(control.Get_slot_map_key()):
+                        if peer.count_box.GetValue() != counts[ref]:
+                            peer.SetValue(counts[ref])
             history.pop()
             if data or current_counts:
                 opposite.append((current_data, current_counts))
@@ -6341,6 +6412,11 @@ class InventoryEditor(wx.Frame):
             self.scroll_panel.Refresh()
 
     def save_button(self, event):
+        shared_view = any(editor is not self and editor.inventory is self.inventory
+                          and any(key in editor.slot_map for key in self.slot_map)
+                          for editor in self._inventory_editors())
+        if shared_view:
+            data, counts = self._capture_inventory_undo(*(self.keys + [key] for key, _ in self.slot_map))
         def find_key_by_value(dictionary, target_value):
             for key, value in dictionary.items():
                 if value == target_value:
@@ -6370,7 +6446,10 @@ class InventoryEditor(wx.Frame):
                         current[item_index]['Damage'] = ShortTag(key_val)
                         current[item_index]['Name'] = StringTag(item_name.replace(color+"_", ""))
             current[item_index]['Count'] = x.GetValue()
-
+        if shared_view:
+            current = self._inventory_snapshots(data)
+            self._sync_inventory_views({path: before for path, before in data.items()
+                                        if before != current[path]}, counts)
         self.selected_player.save_player()
         self.selected_player.clear_inventory_history()
 
@@ -6753,7 +6832,7 @@ class InventoryEditor(wx.Frame):
                     middle_slots(cfg["middle"], main=False)
                     break
             else:
-                # Fallback if nothing matched
+                # Reports an unsupported container layout.
                 raise ValueError(f"Unknown container type in title: {title}")
 
             for slot in range_order:
@@ -6828,10 +6907,28 @@ class SelectedContainerStaging(PlayersData.Player):
 class SelectedContainerInventoryEditor(InventoryEditor):
     """Uses normal inventory controls with a selected block-entity save target."""
 
+    @staticmethod
+    def _container_target(snapshot):
+        """Identifies the physical container independently of the selected chest half."""
+        locations = (tuple(sorted(half["location"] for half in snapshot["double_halves"]))
+                     if snapshot.get("is_double") else (snapshot["location"],))
+        return snapshot["dimension"], locations
+
     def __init__(self, parent, snapshot):
         self.container_snapshot = snapshot
         self.container_world = parent.parent.world
-        self._container_staging = SelectedContainerStaging(snapshot, self.container_world)
+        # Windows showing the same container share pending edits and save information.
+        target = self._container_target(snapshot)
+        for editor in wx.GetTopLevelWindows():
+            if (isinstance(editor, SelectedContainerInventoryEditor)
+                    and not editor.IsBeingDeleted()
+                    and editor.container_world is self.container_world
+                    and self._container_target(editor.container_snapshot) == target):
+                self.container_snapshot = editor.container_snapshot
+                self._container_staging = editor._container_staging
+                break
+        else:
+            self._container_staging = SelectedContainerStaging(snapshot, self.container_world)
         name = snapshot["block_name"].replace("_", " ").title()
         if snapshot.get("is_double"):
             name = "Double Chest"
@@ -6896,6 +6993,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
 
     def save_button(self, event):
         """Uses the Inventory Editor's Save control for a direct container write."""
+        self._record_focused_count_edit()
         try:
             updates = self._pending_container_slots()
         except (ValueError, KeyError, AttributeError) as error:
@@ -6933,7 +7031,21 @@ class SelectedContainerInventoryEditor(InventoryEditor):
                 f"{type(error).__name__}: {error}. Reopen the world before another save.",
                 "Container Refresh Error", wx.OK | wx.ICON_ERROR, self)
             return
-        self._container_staging.player_data["Items"] = copy.deepcopy(saved_items)
+        # Keeps items linked to their open nested container windows after saving.
+        data, counts = self._capture_inventory_undo(['Items'])
+        staged = self._container_staging.items_by_slot(self._container_staging.player_data["Items"])
+        items = []
+        for saved in saved_items:
+            item = staged.get(saved["Slot"].py_int)
+            if item is None:
+                item = copy.deepcopy(saved)
+            else:
+                item["Count"] = saved["Count"]
+            items.append(item)
+        self._container_staging.player_data["Items"] = ListTag(items)
+        current = self._inventory_snapshots(data)
+        self._sync_inventory_views({path: before for path, before in data.items()
+                                    if before != current[path]}, counts)
         self.selected_player.clear_inventory_history()
         self.SetTitle(f"{self._container_title} / Saved {count} slot(s)")
         try:
@@ -7339,7 +7451,7 @@ class IconListCtrl(wx.Frame):
             if self.image_list.GetImageCount() != first_expected:
                 raise RuntimeError('Catalog image-list count changed unexpectedly')
 
-            # Retains the original per-icon insertion method as a local fallback.
+            # Inserts item icons individually if batch insertion fails.
             for _, _, image in icon_batch:
                 bitmap = image.ConvertToBitmap()
                 if not bitmap or not bitmap.IsOk():
@@ -8403,16 +8515,7 @@ class ItemTools:
             if wx.MessageBox("Replace the item in the selected slot? Changes remain in memory until the inventory is saved.",
                              "Import Item", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, editor) != wx.YES:
                 return
-        placed = self._place_item(_self, item)
-        # Refreshes the same slot in other editors of this shared inventory only.
-        key = _self.Get_slot_map_key()
-        for window in wx.GetTopLevelWindows():
-            if (window is not editor and isinstance(window, InventoryEditor)
-                    and window.selected_player is editor.selected_player and not window.IsBeingDeleted()
-                    and window.inventory is editor.inventory):
-                control = window.slot_map.get(key)
-                if control is not None:
-                    self._refresh_placed_item(control, *placed)
+        self._place_item(_self, item)
 
     def delete_slot(self, _self):
         key, slot = _self.Get_slot_map_key()
@@ -9554,7 +9657,7 @@ class IconButton(wx.Panel):
         else:
             # Default move / swap logic
             if self._tar_empty:
-                # Move: target was empty
+                # Moves the item into an empty destination.
 
                 if target_index is None:
                     target_list.append(CompoundTag({}))
@@ -9568,7 +9671,7 @@ class IconButton(wx.Panel):
                     source_list.pop(source_index)
 
             else:
-                # Swap: target was not empty
+                # Swaps items when the destination is occupied.
                 temp = CompoundTag({})
                 copy_nbt_item_fields(source_list[source_index], temp, target_slot)
 
@@ -10052,11 +10155,14 @@ class IconButton(wx.Panel):
         event.Skip()
 
     def _record_count_edit(self):
-        """Groups count typing into one step when the field is left or confirmed."""
+        """Records a completed count edit and updates matching slots in other open windows."""
         value = self.count_box.GetValue()
         if value != self._recorded_count:
-            self.editor.selected_player.record_inventory_edit({}, {weakref.ref(self): self._recorded_count})
-            self._recorded_count = value
+            counts = {weakref.ref(peer): peer._recorded_count
+                      for peer in self.editor._matching_slot_controls(self.Get_slot_map_key())}
+            self.editor.selected_player.record_inventory_edit({}, counts)
+            for ref in counts:
+                ref().SetValue(value)
 
     def handle_button_click(self, button):
         if self.dragging:
@@ -10201,7 +10307,6 @@ class IconButton(wx.Panel):
             nbt.append(self.tag_data)
         else:
             nbt[item_index] = self.tag_data
-#
         icon_cache = self.editor.resources.get_scaled_cache
         if custom_definition is not None:
             icon_bitmap = icon_cache.get(bedrock_id) or icon_cache.get('barrier', wx.NullBitmap)
@@ -10467,10 +10572,10 @@ class IconButton(wx.Panel):
         parent_menu.AppendSubMenu(submenu, submenu_name.replace('_', ' '))
         self._populate_menu_with_ranges(submenu, item_range, submenu_name)
 
-    def Get_slot_map_key(self): # Main Slot Key tracking
+    def Get_slot_map_key(self): # Tracks the main slot key.
         return self.slot_map_key
 
-    def Set_slot_map_key(self, k,i): #Main Slot Key tracking
+    def Set_slot_map_key(self, k,i): # Tracks the main slot key.
         self.slot_map_key = (k, i)
 
     def clear_bitmap(self):
@@ -10503,7 +10608,7 @@ class IconButton(wx.Panel):
         self.tag_data = data
 
     @property
-    def GetTheData(self):  # # #
+    def GetTheData(self):
         return (self.slot, self.bedrock_id, self.count_box.GetValue(),
                 self.display_name, self.tag_data)
 
@@ -10705,7 +10810,7 @@ class RemapVillagers(wx.Frame):
         self.re_cal.SetToolTip("Village rebuilding is unavailable. Export and restore of village sync data remain available.")
         self.save_villager = wx.Button(self, label="Export Village\nSync Data")
         self.restore_villager = wx.Button(self, label="Restore Village\nSync Data")
-        self.repair_digest = wx.Button(self, label="Experimental Repair\nVillager Chunk Data")
+        self.repair_digest = wx.Button(self, label="Check Villager\nChunk Data")
         for button in (self.re_cal, self.save_villager, self.restore_villager,
                        self.repair_digest):
             button.SetMinSize(self.FromDIP(wx.Size(230, 50)))
@@ -11052,8 +11157,8 @@ class RemapVillagers(wx.Frame):
             if b'INFO' in k:
                 nbt_info = load(v, compressed=False, little_endian=True,
                                string_decoder=utf8_escape_decoder).compound
-                x0,y0,z0 = nbt_info.get('X0').py_int, nbt_info.get('Y0').py_int,nbt_info.get('Z0').py_int #radious
-                x1, y1, z1 = nbt_info.get('X1').py_int,nbt_info.get('Y1').py_int,nbt_info.get('Z1').py_int #radious
+                x0,y0,z0 = nbt_info.get('X0').py_int, nbt_info.get('Y0').py_int,nbt_info.get('Z0').py_int # Village boundary coordinate.
+                x1, y1, z1 = nbt_info.get('X1').py_int,nbt_info.get('Y1').py_int,nbt_info.get('Z1').py_int # Village boundary coordinate.
 
                 mid = tuple((a + b) // 2 for a, b in zip((x0, y0, z0), (x1, y1, z1)))
                 key_list = str(k.decode()).split('_')
@@ -11992,7 +12097,7 @@ class ChunkManager:
         original_digp_actor_keys = {}
         for xx, zz in self.all_chunks:
 
-            chunkkey = self.get_dim_chunkkey(xx, zz)  # returns the bytes key for the current dimension
+            chunkkey = self.get_dim_chunkkey(xx, zz)  # Returns the byte key for the current dimension.
             original_chunk_keys[(xx, zz)] = chunkkey
             chunk_data = {}
             entitiy_data = {}
@@ -13079,7 +13184,7 @@ class NBTEditor(wx.Panel):
                 name, data = self.tree.GetItemData(selected_tag)
                 edit_dialog = SmallEditDialog(self, op_name, data, selected_tag, self.tree, None)
                 style = self.edit_dialog.GetWindowStyle()
-                edit_dialog.SetWindowStyle(style | wx.FRAME_FLOAT_ON_PARENT)  ###
+                edit_dialog.SetWindowStyle(style | wx.FRAME_FLOAT_ON_PARENT)
                 edit_dialog.Show()
 
     def _generate_menu(self, include_add_tag=False):
@@ -13178,7 +13283,6 @@ class NBTEditor(wx.Panel):
 
     def OnBeginLeftDrag(self, event):
         '''Allows drag-and-drop for leaf nodes.'''
-        #
         event.Allow()
         self.dragType = "left button"
         self.dragItem = event.GetItem()
@@ -13391,8 +13495,7 @@ class Inventory(wx.Frame):
             self._content_pad,
         )
 
-        # Retained for compatibility with older code paths, but no longer used
-        # as layout spacers.
+        # Hidden controls remain available to methods that reference them.
         self.info_list = wx.StaticText(self, label="")
         self.info_list.Hide()
         self.blank = wx.StaticText(self, label="")
@@ -13909,7 +14012,6 @@ class RandomFiller(wx.Frame):
             force_blockstate=False,
             namespace=self.chosen_name_space,
             *([self.chosen_platform]),
-            # *(self.options.get("fill_block_options", []) or [self.world.level_wrapper.platform]),
             show_pick_block=False
         )
 
@@ -14930,7 +15032,7 @@ class ExportImportCostomDialog(wx.Dialog):
         self.selected_chunks = wx.RadioButton(panel, label='Selected Chunks .snbt list')
         self.all_chunks = wx.RadioButton(panel, label='ALL Chunks .snbt list')
         self.nbt_file_option = wx.RadioButton(panel, label='NBT Structure File')
-        self.all_entities_nbt = wx.RadioButton(panel, label='ALL Entities NBT ')
+        self.all_entities_nbt = wx.RadioButton(panel, label='All NBT (Unavailable)')
         static_box_sizer.Add(self.selected_chunks)
         static_box_sizer.Add(self.all_chunks)
         static_box_sizer.Add(self.nbt_file_option)
@@ -15036,7 +15138,7 @@ class BedRock(wx.Panel):
         self.EntyData = []
         self.Key_tracker = []
         self.lstOfE = []
-        select_chunks = self.canvas.selection.selection_group.chunk_locations()  # selection_group.chunk_locations()
+        select_chunks = self.canvas.selection.selection_group.chunk_locations()
         all_chunks = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
         dim = struct.unpack("<i", self.get_dim_value())[0]
         exclude_filter = self.exclude_filter.GetValue().split(",")
@@ -15167,7 +15269,7 @@ class BedRock(wx.Panel):
         EntitiePlugin.Onmsgbox(self, "Deleted ", f"Entities from {sel_res_text}")
 
     def _export_ALL_nbt(self, _):
-        wx.MessageBox("Coming Soon", "Remind me", wx.OK | wx.ICON_INFORMATION)
+        wx.MessageBox("Exporting all entities as one NBT file is unavailable.", "Export Unavailable", wx.OK | wx.ICON_INFORMATION)
 
     def _exp_entitie_data(self, _):
         dlg = ExportImportCostomDialog(None)
@@ -16632,8 +16734,8 @@ class Java(wx.Panel):
                                "The operation has completed without error:\n Save world to see the changes")
 
     def _export_ALL_nbt(self, _):
-        wx.MessageBox("Remind me", "To implement this, "
-                                   "Java Edition already has all entities in NBT", wx.OK | wx.ICON_INFORMATION)
+        wx.MessageBox("Exporting all entities as one NBT file is unavailable in Java Edition.",
+                      "Export Unavailable", wx.OK | wx.ICON_INFORMATION)
 
     def _export_nbt(self, _):
         entities = ListTag([])
@@ -17239,7 +17341,7 @@ class EntitiePlugin(wx.Frame):
         self._selection = BlockSelectionBehaviour(self.canvas)
         self._selection.enable()
 
-    def con_boc(self, caption="", message=""):  # message, yes Know
+    def con_boc(self, caption="", message=""):  # Displays a Yes / No confirmation.
         r = wx.MessageDialog(
             self, message,
             caption,
@@ -17982,7 +18084,7 @@ class ProcessAnvilBD:
         for (rx, rz), chunk_data in location_dict.items():
             data = AnvilRegionInterface(self.get_dim_vpath_java_dir(rx, rz), mcc=True)
 
-            for (cx, cy, cz), block_locations in chunk_data.items():  #
+            for (cx, cy, cz), block_locations in chunk_data.items():
                 nbtdata = data.get_data(cx % 32, cz % 32)
 
                 for sec in nbtdata.get('sections'):
@@ -18727,7 +18829,7 @@ class ProcessLevelDB:
 
             self.progress_bar(total, cnt, title='Applying Block changes..', text='Progress...', update_interval=100)
         self.add_remove_version_tag(True)
-        return self.found_data  # #
+        return self.found_data
 
 class UniqueObjectDict:
     def __init__(self):
@@ -19761,7 +19863,7 @@ class JavaMapData:
             0: (0.5, 0.03125, 0.5),
             1: (0.5, 0.96875, 0.5),
             2: (0.5, 0.5, 0.03125),
-            3: (0.5, 0.5, 0.96875),  # 96875
+            3: (0.5, 0.5, 0.96875),
             4: (0.03125, 0.5, 0.5),
             5: (0.96875, 0.5, 0.5)
         }
@@ -19844,7 +19946,7 @@ class JavaMapData:
 
         for (rx, rz), chunk_data in location_dict.items():
             self.raw_data_entities = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz, folder='entities'))
-            for (cx, cy, cz), block_locations in chunk_data.items():  #
+            for (cx, cy, cz), block_locations in chunk_data.items():
                 chunk_list.append((cx, cz))
 
                 if self.raw_data_entities.has_chunk(cx % 32, cz % 32):
@@ -19928,7 +20030,7 @@ class JavaMapData:
         custom_map = [f"{f}" for f in os.listdir(self.maps_path)
                       if os.path.isfile(os.path.join(self.maps_path, f)) and "cmap_" in f[0:5]]
 
-        for map_ in all_maps:  # 2147483647
+        for map_ in all_maps:
             if 'map_' in map_:
                 nbt = load(os.path.join(self.maps_path, map_))
                 if max(nbt['data'].get('colors').py_data) > 0:
@@ -20223,7 +20325,6 @@ class BedrockMapData:
         pointing = self.parent.pointing.GetSelection()
         facing = self.parent.facing.GetSelection()
         cols, rows = self.cols_rows
-        #
         custom_pre_fix = self.get_available_custom_key
         self.custom_key_str = custom_pre_fix + ":" + self.parent.custom_map_name.GetValue()
         custom_key = self.custom_key_str.encode()
@@ -23077,8 +23178,8 @@ class HardCodedSpawns(wx.Frame):
             self.abc.append((tx + a, ty + b, tz + c, (tx1 + aa) + a, (ty1 + bb) + b, (tz1 + cc) + c))
 
     def _paste_boxs(self, evt):
-        self.canvas.Bind(EVT_POINT_CHANGE, self._on_pointer_change)  # , id=300, id2=400)
-        self.canvas.Bind(EVT_INPUT_PRESS, self._on_input_press)  # , id=301, id2=401)
+        self.canvas.Bind(EVT_POINT_CHANGE, self._on_pointer_change)
+        self.canvas.Bind(EVT_INPUT_PRESS, self._on_input_press)
         self._is_enabled = True
         self._moving = True
         self._on_pointer_change
@@ -23094,7 +23195,7 @@ class HardCodedSpawns(wx.Frame):
                     (box.max_x - 1).to_bytes(4, 'little', signed=True), \
                     box.max_y.to_bytes(4, 'little', signed=True), \
                     (box.max_z - 1).to_bytes(4, 'little', signed=True)  # Converts to the raw format.
-                xc, zc = chunk  # [xcc for xcc in box.chunk_locations()][0]
+                xc, zc = chunk
                 xcb, zcb = xc.to_bytes(4, 'little', signed=True), zc.to_bytes(4, 'little', signed=True)
                 added.append((self.drop.GetStringSelection(), xc, zc))
                 if xcb + zcb + self.get_dim_value_bytes() in set_it.keys():
@@ -23354,7 +23455,7 @@ class BufferWorldTool(wx.Frame):
     def Onmsgbox(self, caption, message):  # message
         wx.MessageBox(message, caption, wx.OK | wx.ICON_INFORMATION)
 
-    def con_boc(self, caption="", message=""):  # message, yes Know
+    def con_boc(self, caption="", message=""):  # Displays a Yes / No confirmation.
         r = wx.MessageDialog(
             self, message,
             caption,
@@ -24497,10 +24598,10 @@ class BlendingWindow(wx.Frame):
                 "The Overworld:\n "
                 "Requires at least one chunk border of deleted chunks. Blending happens when existing terrain blends in with seed "
                 "generated terrain. Water surrounds if below 62 and the cut off is 255.\n"
-                "The Nether (Java Edition compatibility has not been verified):\n"
-                "You will want chunks to be around your builds. Not really blending, but it looks better than 16x16 flat walls.  "
-                "The End:\n"
-                "Has not been updated yet and does not appear to have any blending options as of yet.\n"
+                "The Nether (Bedrock Edition):\n"
+                "Leave chunks around builds to help round off flat chunk walls. Nether biome blending is not supported in Bedrock Edition. Results are not guaranteed in Java Edition.\n"
+                "The End (Bedrock Edition):\n"
+                "Terrain blending is unavailable in this dimension.\n"
                 "Blending does not require a seed change,\n"
                 "A simple biome change, pasted in chunks, higher terrain blocks or structures (Recalculate Heightmap)\n"
                 "Terrain blocks are also required for the overworld. It will blend from them, it won't blend from non-terrain type blocks"
@@ -24882,7 +24983,7 @@ class Tools(wx.Dialog):
         self._hard_coded_spawn.Bind(wx.EVT_BUTTON, self.hard_coded_spawn)
         self._set_player_data.Bind(wx.EVT_BUTTON, self.set_player_data)
         self._finder_replacer.Bind(wx.EVT_BUTTON, self.finder_replacer)
-        self._portals_and_border_walls.Bind(wx.EVT_BUTTON, self.protals_and_border_walls)  ## _player_inventory
+        self._portals_and_border_walls.Bind(wx.EVT_BUTTON, self.protals_and_border_walls)
         self._player_inventory.Bind(wx.EVT_BUTTON, self.player_inventory)
         self._entities_data.Bind(wx.EVT_BUTTON, self.entites_data)
         self._material_counter.Bind(wx.EVT_BUTTON, self.material_counter)
@@ -24978,7 +25079,7 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._inventory_editor,
-                      "Inventory Editor only supports the latest version.\n"
+                      "Inventory Editor is intended for current Minecraft Bedrock Edition worlds.\n"
                       "Supports editing armor trims, fireworks, enchantments and more.\n"
                       "The left-click menu selects blocks and filters large menus.\n"
                       "Large menus may take a few seconds to load initially but are fast afterward.\n"
