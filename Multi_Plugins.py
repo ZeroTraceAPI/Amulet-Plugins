@@ -1,6 +1,6 @@
 ﻿import collections  # Limits the number of edits kept in history and groups related data.
 import sys  # Identifies Windows and helps locate the Item Atlas in packaged installs.
-import ctypes  # Adjusts Catalog spacing and redraws inventory slots on Windows.
+import ctypes  # Uses Windows messages to adjust Catalog spacing and clear slot hover highlights.
 import copy  # Copies item, entity and block-entity data before editing or transferring it.
 import weakref  # Lets Undo and Redo remember count fields without keeping closed windows in memory.
 import zlib  # Compresses and decompresses chunk and block-data backup files.
@@ -78,7 +78,7 @@ ORIGINAL_REPOSITORY_URL = "https://github.com/PREMIEREHELL/Amulet-Plugins"
 COMMUNITY_REPOSITORY_URL = "https://github.com/ZeroTraceAPI/Amulet-Plugins"
 
 def _ui_dpi_scale(window):
-    """Returns a stable DPI scale ratio for explicit pixel-like UI metrics."""
+    """Returns a display scale between 100% and 225% for interface sizing."""
     scale = 1.0
     try:
         getter = getattr(window, "GetDPIScaleFactor", None)
@@ -99,17 +99,16 @@ def _ui_dpi_scale(window):
     return max(1.0, min(2.25, scale))
 
 def _ui_metric(window, at_100, at_225):
-    """Continuously interpolates a tuned UI metric from 100% to 225% scaling."""
+    """Adjusts interface sizes continuously from 100% to 225% display scaling."""
     scale = _ui_dpi_scale(window)
     t = (scale - 1.0) / 1.25
     return int(round(float(at_100) + (float(at_225) - float(at_100)) * t))
 
 def _ui_metric_three(window, at_100, at_150, at_225):
-    """Piecewise-linear interpolation through calibrated 100%, 150%, and 225% points.
+    """Adjusts control sizes between 100%, 150%, and 225% display scaling.
 
-    This applies only to controls whose native rendering is visibly non-linear across
-    DPI, such as stock platform artwork. Layout geometry continues to use
-    _ui_metric so intermediate scales remain continuous.
+    Some artwork and controls need a separate size at 150% scaling.
+    Sizes change smoothly between all three settings.
     """
     scale = _ui_dpi_scale(window)
     if scale <= 1.5:
@@ -119,9 +118,9 @@ def _ui_metric_three(window, at_100, at_150, at_225):
     return int(round(float(at_150) + (float(at_225) - float(at_150)) * t))
 
 def _ui_is_1440p_150(window):
-    """Identifies the specifically tuned 2560 x 1440, 150% window layout.
+    """Identifies the compact layout for a 2560 x 1440 display at 150% scaling.
 
-    A failed display query falls back to the existing universal geometry.
+    Uses the general layout if display information is unavailable.
     """
     try:
         scale = _ui_dpi_scale(window)
@@ -224,7 +223,7 @@ def find_end_of_compounds(data):
 
     return offset
 
-def block_enty_raw_cords(x, y, z):  # fast search
+def block_enty_raw_cords(x, y, z):  # Serializes empty coordinate tags for raw block-entity data.
     data = CompoundTag({'x': IntTag(), 'y': IntTag(), 'z': IntTag()}).to_nbt(compressed=False, little_endian=True)
     return data[3:-1]
 
@@ -267,7 +266,7 @@ def get_y_range(test_val):
         return (0, 255)
     elif test_val == b'' or 'minecraft:overworld' == test_val:
         return (-64, 319)
-############# Start Inventory EDITOR
+# Inventory Editor
 WINDOW = {}
 TAGITEMS = ['firework, bundle, chest, barrel, dispenser, shulker_box',
             'enchanted_book', 'helmet', 'chestplate', 'leggings','boots',
@@ -373,6 +372,8 @@ categories = {
 }
 # Inventory slot-menu categories use stable item IDs rather than atlas positions.
 # This prevents new atlas entries from shifting existing menu classifications.
+# Items are grouped by their in-game type; technical entries remain separate
+# from ordinary building, decoration and equipment choices.
 SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                 'spruce_planks',
                                 'birch_planks',
@@ -482,7 +483,12 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                 'white_concrete_stairs',
                                 'white_wool_stairs',
                                 'yellow_concrete_stairs',
-                                'yellow_wool_stairs'],
+                                'yellow_wool_stairs',
+                                'packed_ice_brick_stairs',
+                                'snow_brick_stairs',
+                                'calcite_stairs',
+                                'polished_calcite_stairs',
+                                'polished_calcite_brick_stairs'],
                      'Slabs': ['black_concrete_slab',
                                'black_wool_slab',
                                'blue_concrete_slab',
@@ -583,7 +589,12 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                'waxed_exposed_cut_copper_slab',
                                'waxed_oxidized_cut_copper_slab',
                                'waxed_weathered_cut_copper_slab',
-                               'weathered_cut_copper_slab'],
+                               'weathered_cut_copper_slab',
+                               'packed_ice_brick_slab',
+                               'snow_brick_slab',
+                               'calcite_slab',
+                               'polished_calcite_slab',
+                               'polished_calcite_brick_slab'],
                      'Walls': ['cobblestone_wall',
                                'mossy_cobblestone_wall',
                                'granite_wall',
@@ -615,7 +626,12 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                'polished_cinnabar_wall',
                                'polished_sulfur_wall',
                                'sulfur_brick_wall',
-                               'sulfur_wall'],
+                               'sulfur_wall',
+                               'packed_ice_brick_wall',
+                               'snow_brick_wall',
+                               'calcite_wall',
+                               'polished_calcite_wall',
+                               'polished_calcite_brick_wall'],
                      'Fences': ['oak_fence',
                                 'spruce_fence',
                                 'birch_fence',
@@ -842,7 +858,10 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                 'sulfur_bricks',
                                 'brick_block',
                                 'nether_brick',
-                                'red_nether_brick'],
+                                'red_nether_brick',
+                                'packed_ice_bricks',
+                                'snow_bricks',
+                                'polished_calcite_bricks'],
                      'Blackstone': ['gilded_blackstone',
                                     'chiseled_polished_blackstone',
                                     'blackstone',
@@ -949,7 +968,10 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                          'diorite',
                                          'chiseled_red_sandstone',
                                          'mossy_cobblestone',
-                                         'packed_mud']},
+                                         'packed_mud',
+                                         'calcite_pillar',
+                                         'polished_calcite',
+                                         'chiseled_soulshale']},
  'Natural Blocks': {'Logs': ['oak_log',
                              'stripped_oak_log',
                              'spruce_log',
@@ -1080,7 +1102,8 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                'warped_fungus',
                                'nether_sprouts',
                                'chorus_flower',
-                               'chorus_plant'],
+                               'chorus_plant',
+                               'shelf_mushroom'],
                     'Mushroom_Blocks': ['mushroom_stem',
                                         'brown_mushroom_block:14',
                                         'red_mushroom_block:14'],
@@ -1132,7 +1155,8 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                        'ice',
                                        'podzol',
                                        'mud',
-                                       'mycelium'],
+                                       'mycelium',
+                                       'chiseled_packed_ice'],
                     'Nether_Natural_Blocks': ['crimson_nylium',
                                               'warped_nylium',
                                               'nether_wart_block',
@@ -2100,7 +2124,8 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                       'music_disc_relic',
                                       'music_disc_creator',
                                       'music_disc_creator_music_box',
-                                      'music_disc_precipice']},
+                                      'music_disc_precipice',
+                                      'music_disc_flurry']},
  'Materials & Ingredients': {'General_Materials': ['resin_brick',
                                                    'amethyst_shard',
                                                    'prismarine_crystals',
@@ -2368,7 +2393,8 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                             'bubble_column',
                                             'flowing_lava',
                                             'soul_fire',
-                                            'flowing_water'],
+                                            'flowing_water',
+                                            'brittle_ice'],
                         'Legacy_Blocks': ['reserved6',
                                           'invisiblebedrock',
                                           'netherreactor',
@@ -2388,9 +2414,9 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
 # Internal, state, operator, Education, alias, and legacy identifiers appear
 # under Technical / Legacy.
 
-# Some dark Deepslate icons need menu-only alpha correction on Windows.
-# Their translucent interiors render correctly in the Catalog but can create
-# light streaks in native popup menus. Atlas and Catalog pixels are unchanged.
+# Some Deepslate icons have translucent interior pixels that can appear as
+# pale streaks on light Windows menus. Only the menu artwork is corrected;
+# the Item Atlas and Catalog artwork remain unchanged.
 MENU_ALPHA_REPAIR_IDS = {
     'polished_deepslate',
     'polished_deepslate_slab',
@@ -3318,7 +3344,10 @@ def _find_world_addon_folders(world_path):
     return found, missing
 
 class _AtlasBitmapCache(dict):
-    """Stores scaled images on Windows and creates native bitmaps on access."""
+    """Stores scaled item artwork and creates Windows bitmaps on request.
+
+    Windows retains images instead of native bitmaps in this cache.
+    """
     def store_image(self, key, image):
         self[key] = image if wx.Platform == "__WXMSW__" else image.ConvertToBitmap()
 
@@ -3354,8 +3383,7 @@ class IconResources:
 
     def __new__(cls, *args, **kwargs):
         """
-        The `__new__` method is responsible for creating and returning the instance.
-        It ensures that only one instance of IconResources is ever created.
+        Shares one IconResources instance so windows can reuse loaded artwork.
         """
         if not cls._instance:
             cls._instance = super(IconResources, cls).__new__(cls, *args, **kwargs)
@@ -3364,14 +3392,13 @@ class IconResources:
     def __init__(self):
         if not hasattr(self, '_initialized'):
             def get_resource_path(filename):
-                """Resolves a bundled / local resource without network access.
+                """Locates a bundled or local resource without network access.
 
-                Amulet can load operation modules through import machinery whose
-                runtime ``__file__`` is not always the directory the user thinks
-                of as the plugin folder. It checks nearby files first, then checks
-                Amulet's normal operations directory and an explicitly remembered
-                atlas path. If the atlas is still missing, the user can browse to
-                it rather than silently downloading anything.
+                Amulet may load the plugin from a different location than its
+                operations folder. Checks nearby files, application resource
+                folders, the operations folder and other module search paths.
+                The standard Item Atlas also supports a remembered location
+                and a file picker if it cannot be found automatically.
                 """
                 requested_name = Path(filename).name
                 candidates = []
@@ -3551,7 +3578,7 @@ class IconResources:
                     "or select it when prompted.\n"
                     "This fork does not download plugin data automatically.\n\n"
                     "Searched locations:\n"
-                    f"{searched or '  • No candidate paths were available.'}"
+                    f"{searched or '  • No search locations were available.'}"
                 )
                 wx.MessageBox(
                     message,
@@ -3741,12 +3768,10 @@ class IconResources:
     def _make_native_menu_image(self, item_id, img):
         """Returns a 32 x 32 image for the native popup menu.
 
-        Most icons retain their original pixels. Some Deepslate item icons in
-        the item atlas contain semi-transparent pixels *inside* otherwise
-        opaque geometry. On a white Windows menu those pixels blend toward white
-        and appear as pale streaks. For only those IDs, interior
-        semi-transparent pixels are premultiplied against black and made opaque,
-        while border antialiasing and true transparent background pixels are kept.
+        Corrects translucent interior pixels in selected Deepslate icons to
+        prevent pale streaks on light Windows menu backgrounds. Blends those
+        pixels against black and makes them opaque, while preserving softened
+        edges and transparent backgrounds. Other item artwork is unchanged.
         """
         if item_id not in MENU_ALPHA_REPAIR_IDS or not img.HasAlpha():
             return img
@@ -3795,11 +3820,12 @@ class IconResources:
         return img
 
     def load_icon_cache(self, atlas, highres_atlas=None):
-        """Loads the legacy atlas and optionally overlays validated 128 px cells.
+        """Loads the standard Item Atlas and optional 128 px artwork.
 
-        The legacy atlas owns item metadata, ordering, menu pixels, and fallback.
-        The optional high-resolution atlas is display-only and can never make an
-        otherwise missing legacy item appear in category / range logic.
+        The standard atlas defines the available items, their names and order,
+        and provides fallback artwork. The optional high-resolution atlas
+        replaces artwork for matching item IDs without adding items or changing
+        their categories.
         """
 
         def load_base64_imagefile(data):
@@ -3819,7 +3845,7 @@ class IconResources:
                 return None
 
         def scale_source(img, width, height):
-            """Uses filtered reduction for 128 px masters, nearest for enlargement."""
+            """Smooths artwork when reducing its size and preserves pixel edges when enlarging it."""
             if img is None or not img.IsOk():
                 return None
             shrinking = img.GetWidth() > width or img.GetHeight() > height
@@ -3971,10 +3997,10 @@ class IconResources:
                 continue
 
     def get_dpi_ui_bitmap(self, icon_id, window=None, logical_size=64):
-        """Returns a slot placeholder at the same display size as item artwork.
+        """Returns a slot placeholder sized to match the displayed item artwork.
 
-        Windows retains scaled images and creates native bitmaps on access.
-        Other platforms use DPI-tagged bitmaps where supported.
+        Windows uses actual pixel dimensions for native slot controls and
+        creates bitmaps from cached images as needed.
         """
         img = self.ui_icon_cache.get(icon_id)
         if img is None or not img.IsOk():
@@ -3982,7 +4008,7 @@ class IconResources:
 
         scale = _ui_dpi_scale(window) if window is not None else 1.0
 
-        # Windows uses physical pixel dimensions for native slot controls.
+        # Reuses or resizes the cached image for Windows slot controls.
         if getattr(wx, "Platform", "") == "__WXMSW__":
             try:
                 pixel_size = int(logical_size)
@@ -4007,7 +4033,7 @@ class IconResources:
             fallback = self.ui_scaled_cache.get(icon_id, wx.NullBitmap)
             return fallback if fallback and fallback.IsOk() else wx.NullBitmap
 
-        # Other platforms retain logical sizing through bitmap scale metadata.
+        # Preserves logical dimensions using bitmap scale information when supported.
         scale_key = round(scale, 3)
         cache_key = (icon_id, int(logical_size), scale_key)
         cached = self.ui_dpi_scaled_cache.get(cache_key)
@@ -4061,11 +4087,10 @@ class IconResources:
         return self.scaled_cache.get(bedrock_id)
 
     def get_dpi_bitmap(self, bedrock_id, window=None, logical_size=64):
-        """Returns an atlas bitmap sized for the target platform.
+        """Returns an item bitmap sized for the inventory control.
 
-        Windows uses actual pixel dimensions for native control bitmaps; the
-        default 64 px cache is preserved unless a calibrated slot requests
-        another size. Other platforms may use a DPI-tagged physical bitmap.
+        On Windows, reuses the default 64 px artwork or scales it to the
+        requested pixel size for native inventory controls.
         """
         img = self.icon_cache.get(bedrock_id)
         if img is None or not img.IsOk():
@@ -4073,9 +4098,7 @@ class IconResources:
 
         scale = _ui_dpi_scale(window) if window is not None else 1.0
 
-        # wxMSW does not use bitmap scale factors for logical drawing size.
-        # Uses the 64 px default bitmap cache; calibrated inventory slots can
-        # request alternate pixel sizes, with the cached image as a fallback.
+        # Windows slot controls use pixel dimensions rather than bitmap scale tags.
         if getattr(wx, "Platform", "") == "__WXMSW__":
             try:
                 pixel_size = int(logical_size)
@@ -4115,9 +4138,8 @@ class IconResources:
             getattr(wx, "IMAGE_QUALITY_BILINEAR", getattr(wx, "IMAGE_QUALITY_NORMAL", 0)),
         )
 
-        # Non-Windows ports with DPI-independent pixels can use a larger physical
-        # bitmap plus a scale tag. Bitmap state is validated around every
-        # native bitmap operation.
+        # Uses a larger bitmap with scale information when supported, so the
+        # artwork remains sharp without increasing its displayed size.
         can_tag_scale = scale > 1.0 and hasattr(wx.Bitmap, "SetScaleFactor")
         physical_size = int(logical_size)
         if can_tag_scale:
@@ -4260,7 +4282,7 @@ class IconResources:
             window.end_equipment_change()
         if window is None:
             window = self.open_catalog(parent, data, slot)
-            # Keeps the historical near-mouse placement used by slot menu opens.
+            # Positions the Catalog near the mouse pointer.
             try:
                 mouse_x, mouse_y = wx.GetMousePosition()
                 window.Move(mouse_x - 800, mouse_y - 50)
@@ -5591,15 +5613,15 @@ class InventoryEditor(wx.Frame):
         self.current_slot = 0
         self._main_inventory_ui = title == "Inventory Editor"
         self._inventory_family_ui = True
-        # Kept as a compatibility alias for older code paths.
+        # Retains the main inventory layout flag under its compatibility name.
         self._compact_inventory_ui = self._main_inventory_ui
         self._dpi_scale = _ui_dpi_scale(self)
 
         main_vbox = wx.BoxSizer(wx.VERTICAL)
         self.scroll_panel = wx.ScrolledWindow(self, style=wx.VSCROLL | wx.HSCROLL | wx.CLIP_CHILDREN)
         self.scroll_panel.SetBackgroundColour(wx.Colour(0, 0, 0))
-        # Binds the capture-owner handlers once. Mutating wxWidgets' dynamic
-        # event table inside an active release callback can cause MSW asserts.
+        # Binds the mouse capture handlers once so Windows event bindings
+        # remain stable while a drag is released.
         self._inventory_drag_source = None
         self.scroll_panel.Bind(wx.EVT_MOTION, self._on_inventory_panel_motion)
         self.scroll_panel.Bind(wx.EVT_LEFT_UP, self._on_inventory_panel_left_up)
@@ -5961,7 +5983,7 @@ class InventoryEditor(wx.Frame):
         return None
 
     def _fit_inventory_window(self):
-        """Fits current content and continuously interpolates explicit UI metrics."""
+        """Fits the inventory window to its content and the available display area."""
         try:
             self.Layout()
             self.scroll_panel.Layout()
@@ -5985,9 +6007,8 @@ class InventoryEditor(wx.Frame):
                 max_w = int(display.width * 0.88)
                 max_h = int(display.height * 0.84)
 
-            # Preserves the calibrated layout at the supported display scales.
-            # At 1440p / 150%, the frame is tighter while still fitting the
-            # grid; the client area retains at least its content width.
+            # Reduces padding for the main inventory, Ender Chest and selected
+            # containers at 1440p / 150% scaling.
             if _ui_is_1440p_150(self):
                 if self._main_inventory_ui:
                     pad_w, pad_h = 52, 58
@@ -6008,8 +6029,7 @@ class InventoryEditor(wx.Frame):
             pass
 
     def _on_display_metrics_changed(self, event):
-        # Normal use does not require a full rebuild because editors reopen
-        # after Windows scaling changes. Refitting keeps windows within the display.
+        # Refits the inventory window to keep it within the usable display.
         self._dpi_scale = _ui_dpi_scale(self)
         wx.CallAfter(self._fit_inventory_window)
         if event is not None:
@@ -6580,18 +6600,13 @@ class InventoryEditor(wx.Frame):
                     else:
                         save_size = (80, 80)
                     save_bmp = wx.ArtProvider.GetBitmap(wx.ART_FILE_SAVE, wx.ART_TOOLBAR, save_size)
-                    # Some Windows / wx builds return the stock toolbar art at a
-                    # smaller native bitmap than the requested size. The
-                    # returned artwork is scaled so its visual size tracks the
-                    # continuously interpolated slot size instead of looking
-                    # undersized at 100% and 150%.
+                    # Resizes stock Save artwork that Windows may return smaller
+                    # than the requested size.
                     try:
                         if save_bmp and save_bmp.IsOk():
-                            # Normalizes native ArtProvider scale metadata by always
-                            # round-tripping through wx.Image. This makes the tuned
-                            # pixel target deterministic across 100%, 150%, and 225%
-                            # instead of allowing a platform bitmap scale factor to
-                            # magnify the same requested art differently.
+                            # Converts the artwork to an image before resizing so
+                            # the bitmap uses the requested pixel dimensions instead
+                            # of inheriting the stock artwork's scale information.
                             img = save_bmp.ConvertToImage()
                             if img.IsOk():
                                 if (img.GetWidth(), img.GetHeight()) != save_size:
@@ -7083,9 +7098,8 @@ class IconListCtrl(wx.Frame):
         self.item_font = wx.Font(_ui_metric(self, 10, 11), wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
         self.SetFont(self.font)
         # Matches the ImageList cell size to each inserted bitmap's logical size.
-        # Catalog artwork is calibrated separately from cell geometry. The 100%
-        # icon remains modest, the midpoint increases slightly, and the 225%
-        # endpoint balances the larger native text without changing atlas data.
+        # Scales Catalog icons separately from their cells to balance the
+        # artwork with item names as display scaling increases.
         self.icon_size = _ui_metric_three(self, 68, 76, 104)
         self.panel = wx.Panel(self)
         self.list_ctrl = wx.ListCtrl(self.panel, style=wx.LC_ICON)
@@ -7098,12 +7112,10 @@ class IconListCtrl(wx.Frame):
         self._catalog_cached_images = cached
         self.image_list = cached[0] if cached is not None else wx.ImageList(self.icon_size, self.icon_size)
         self.list_ctrl.SetImageList(self.image_list, wx.IMAGE_LIST_NORMAL)
-        # Keeps label cells visually consistent as Windows DPI increases. The
-        # ImageList and its bitmaps share calibrated logical dimensions without
-        # relying on native bitmap-scale metadata.
+        # Keeps Catalog label cells consistent as display scaling increases.
         self._set_catalog_icon_spacing(
-            # Five columns fit at all three calibrated displays. The 1080p endpoint
-            # uses narrower cells; 1440p / 150% and 4K / 225% retain more label room.
+            # Uses narrower cells at 100% scaling and more room for labels
+            # at 150% and 225%, keeping the five-column layout.
             _ui_metric_three(self, 178, 205, 260),
             _ui_metric_three(self, 142, 150, 185),
         )
@@ -7219,9 +7231,8 @@ class IconListCtrl(wx.Frame):
         except Exception:
             pass
 
-        # wx.ListCtrl does not expose icon spacing in every wxPython build.
-        # Amulet 0.10 on Windows uses the native list-view control, where the
-        # documented LVM_SETICONSPACING message provides the same adjustment.
+        # Uses the native Windows list-view spacing message when wx.ListCtrl
+        # does not provide a usable icon-spacing method.
         if sys.platform.startswith('win'):
             try:
                 hwnd = int(self.list_ctrl.GetHandle())
@@ -7973,7 +7984,7 @@ class BannerSelector(wx.Frame):
         self.update_preview()
 
     def apply_color_filter(self, img, color):
-        """Applies color while preserving transparency"""
+        """Applies color while preserving transparency."""
         img = img.convert('RGBA')
         data = numpy.array(img)
 
@@ -8017,7 +8028,7 @@ class BannerSelector(wx.Frame):
         self.SetStatusText(f"Total: {len(self.layered_selection)} layers", 1)
 
     def generate_bedrock_nbt(self):
-        """Generates proper Bedrock Edition NBT data with correct pattern names"""
+        """Generates Bedrock Edition banner NBT using the selected pattern codes and colors."""
         base_color = COLOR_NAMES[self.base_color_index].lower().replace(" ", "_")
 
         patterns = ListTag([])
@@ -9255,14 +9266,13 @@ class IconButton(wx.Panel):
         self._main_inventory_ui = bool(getattr(editor, "_main_inventory_ui", False))
         if self._compact_ui:
             if self._main_inventory_ui:
-                # Preserves endpoint geometry and leaves space for inventory
-                # artwork at the calibrated 1440p / 150% setting.
+                # Leaves room for inventory artwork at 1440p / 150% scaling.
                 slot_edge = (92 if _ui_is_1440p_150(editor)
                              else _ui_metric_three(editor, 76, 104, 154))
                 slot_font = _ui_metric(editor, 12, 14)
             else:
-                # Only the Ender Chest shares the 1440p / 150% slot calibration;
-                # other containers use the normal scaling curve.
+                # Uses the compact 1440p / 150% slot size for the Ender Chest
+                # and selected containers; other windows use normal scaling.
                 slot_edge = (92 if (("Ender" in editor.GetTitle() or
                                      getattr(editor, "container_snapshot", None) is not None)
                                     and _ui_is_1440p_150(editor))
@@ -9272,8 +9282,8 @@ class IconButton(wx.Panel):
         else:
             slot_font = 18
             self._button_size = (80, 80)
-        # The item atlas retains its normal 64 px Windows path at all other
-        # display settings and in other container windows.
+        # Uses a 76 px bitmap for the compact 1440p / 150% inventory layout;
+        # other slots use their normal artwork size.
         target_inventory_ui = self._main_inventory_ui or (
             self._compact_ui and ("Ender" in editor.GetTitle()
                                   or getattr(editor, "container_snapshot", None) is not None)
@@ -9417,8 +9427,7 @@ class IconButton(wx.Panel):
             if button.HasFocus():
                 self.editor.scroll_panel.SetFocus()
             if sys.platform == "win32":
-                # Native MSW buttons can retain hover after a menu or a drag.
-                # Sends WM_MOUSELEAVE only when the cursor is outside.
+                # Sends a Windows mouse-leave message to clear stale hover highlighting.
                 ctypes.windll.user32.SendMessageW(
                     ctypes.c_void_p(int(button.GetHandle())), 0x02A3, 0, 0
                 )
@@ -9749,7 +9758,7 @@ class IconButton(wx.Panel):
             event.Skip()
 
     def _on_drag_parent_capture_lost(self, event):
-        # Cancels the drag without committing when Windows revokes mouse capture.
+        # Cancels the drag without committing when mouse capture is lost.
         if self.drag_image is not None:
             wx.CallAfter(self._cancel_lost_drag_capture)
         # Handles mouse-capture loss without Skip, as required by wx.
@@ -10729,12 +10738,12 @@ class InventoryEditorList(wx.Frame):
 
             title_floor = _ui_metric(self, 480, 760)
             text_pad = _ui_metric(self, 170, 260)
-            # Reduces unused width only in calibrated display modes.
-            # Actual text width still determines the minimum needed for names.
+            # Reduces unused width while leaving room for player names.
+            # The measured text width still determines the required minimum.
             if compact_1080p:
                 title_floor = self.FromDIP(360)
             elif _ui_is_1440p_150(self):
-                # Reserves enough caption width for the complete title on wxMSW.
+                # Reserves enough caption width for the complete title.
                 title_floor = 520
                 text_pad = 155
             desired_width = max(title_floor, text_width + text_pad)
@@ -10775,7 +10784,7 @@ class InventoryEditorList(wx.Frame):
         if editor in self.open_editors:
             self.open_editors.remove(editor)
         event.Skip()
-#############End Inventory Editor
+# End of Inventory Editor
 class RemapVillagers(wx.Frame):
     def __init__(self, parent, canvas, world, *args, **kw):
         super(RemapVillagers, self).__init__(parent, *args, **kw,
@@ -17092,8 +17101,7 @@ class EntitiePlugin(wx.Frame):
         self._sizer_v_main = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer_v_main)
 
-        # Retains these attribute names for compatibility with older code, while
-        # using ordinary non-overlapping sizers.
+        # Arranges the controls in separate, non-overlapping layout groups.
         self.left_sizer = wx.BoxSizer(wx.VERTICAL)
         self.right_sizer = wx.BoxSizer(wx.VERTICAL)
         self.top_sizer = wx.BoxSizer(wx.VERTICAL)
@@ -20079,7 +20087,7 @@ class JavaMapData:
                         if m in current_map_list:
                             current_map_list.remove(m)
 
-            for rm in current_map_list:  # safe to delete no other cmaps contain map
+            for rm in current_map_list:  # Removes tiles not referenced by another custom map.
                 f = self.all_map[rm.py_str]
                 os.remove(f)
 
@@ -20093,8 +20101,8 @@ class JavaMapData:
                 if name in str(map_list):
                     map_in_cmap.append(cmap_name)
             if len(map_in_cmap) > 0:
-                wx.MessageBox(f"This {name} is part of custom map/'s\n"
-                              f"Remove theses custom maps and try again: \n{map_in_cmap} ",
+                wx.MessageBox(f"This {name} is used by one or more custom maps.\n"
+                              f"Remove these custom maps and try again: \n{map_in_cmap} ",
                               "Can Not Remove",
                               wx.OK | wx.ICON_ERROR)
             else:
