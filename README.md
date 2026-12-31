@@ -55,7 +55,7 @@ The maintained source for this fork is the [ZeroTraceAPI Amulet-Plugins reposito
 
 Contributions are welcome. Use [GitHub Issues](https://github.com/ZeroTraceAPI/Amulet-Plugins/issues) for public questions, bug reports, feature requests, and compatibility reports when possible.
 
-If you do not want to create a GitHub account, contact the maintainer at:
+If you do not want to create a GitHub account, or a message should not be public, contact the maintainer at:
 
 `ZeroTraceAPI@proton.me`
 
