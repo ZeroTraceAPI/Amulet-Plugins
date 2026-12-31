@@ -1,71 +1,91 @@
-﻿import collections
-import sys
-import ctypes
-import copy
-import weakref
-import zlib
-import struct
-import pickle
-import uuid
-import re
-import wx
-import wx.grid
-import wx.richtext as rt
-import math
-from math import ceil
-import numpy
-import PyMCTranslate
+﻿import tempfile  # Keeps the original structure file intact until its replacement is ready.
+import shutil  # Copies world files and folders for the Buffer World tool.
+from leveldb import LevelDB  # Opens the selected source world database for transfers.
+import collections  # Limits the number of edits kept in history and groups related data.
+import sys  # Identifies Windows and helps locate the Item Atlas in packaged installs.
+import ctypes  # Uses Windows messages to adjust Catalog spacing and clear slot hover highlights.
+import copy  # Copies item, entity and block-entity data before editing or transferring it.
+import weakref  # Lets Undo and Redo remember count fields without keeping closed windows in memory.
+import zlib  # Compresses and decompresses chunk and block-data backup files.
+import struct  # Reads and writes numbers that take up a fixed number of bytes in Minecraft files.
+import pickle  # Turns chunk and block data into backup files and reads it back.
+import uuid  # Generates identifiers for Java Edition entities and other records.
+import re  # Matches item variants, text input and Minecraft identifiers.
+import wx  # Provides the plugin windows, controls and event bindings.
+import wx.grid  # Provides grids for editing block and entity data.
+import wx.richtext as rt  # Provides formatted text controls for item names and lore.
+import math  # Calculates display scaling, angles and coordinates.
+from math import ceil  # Rounds up the map-tile counts for imported images.
+import numpy  # Manipulates atlas pixels, image colors and block arrays.
+import PyMCTranslate  # Provides block translation for map art.
+# Switches the world camera between perspective and top-down views.
 from amulet_map_editor.api.opengl.camera import Projection
+# Connects tools that use Amulet block selections.
 from amulet_map_editor.programs.edit.api.behaviour import BlockSelectionBehaviour
+# Displays map-art placement selections on the canvas.
 from amulet_map_editor.programs.edit.api.behaviour import StaticSelectionBehaviour
+# Identifies the selection click in canvas input events.
 from amulet_map_editor.programs.edit.api.key_config import ACT_BOX_CLICK
 from amulet_map_editor.programs.edit.api.events import (
-    EVT_SELECTION_CHANGE,
+    EVT_SELECTION_CHANGE,  # Responds to changes in the canvas selection.
 )
-from typing import TYPE_CHECKING, Tuple, Union
-from amulet.utils import chunk_coords_to_region_coords
-from amulet.utils import block_coords_to_chunk_coords
-from amulet.level.formats.anvil_world.region import AnvilRegion
-from amulet.level.formats.anvil_world.region import AnvilRegionInterface
-from amulet.api.selection import SelectionGroup
-from amulet.api.selection import SelectionBox
+from typing import TYPE_CHECKING, Tuple  # Describes data types and loads some imports only during type checking.
+from amulet.utils import chunk_coords_to_region_coords  # Finds the Java Edition region for chunk coordinates.
+from amulet.utils import block_coords_to_chunk_coords  # Finds the chunk containing a block position.
+from amulet.level.formats.anvil_world.region import AnvilRegion  # Opens Java Edition Anvil region files.
+from amulet.level.formats.anvil_world.region import AnvilRegionInterface  # Reads and writes Java Edition region data.
+from amulet import load_format  # Opens a source world in its own format for chunk transfers.
+from amulet.operations.delete_chunk import delete_chunk  # Removes selected chunks from the open buffer through Amulet.
+from amulet.api.selection import SelectionGroup  # Combines selection boxes for canvas operations.
+from amulet.api.selection import SelectionBox  # Defines the bounds of a selected block volume.
+# Notifies tools when the pointed-to block changes.
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import EVT_POINT_CHANGE
+# Provides pointer change events and their coordinates.
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import PointChangeEvent
+# Tracks block positions under the canvas pointer.
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import PointerBehaviour
-from amulet.api.data_types import PointCoordinates
+from amulet.api.data_types import PointCoordinates  # Annotates the block position returned by the pointer tool.
 from amulet_map_editor.programs.edit.api.events import (
-    InputPressEvent,
-    EVT_INPUT_PRESS,
+    InputPressEvent,  # Identifies which action was triggered in the world view.
+    EVT_INPUT_PRESS,  # Binds tools to canvas input events.
 )
+# Provides the base panel for the Multi Tools operation.
 from amulet_map_editor.programs.edit.api.operations import DefaultOperationUI
+# Provides block selection and configuration controls.
 from amulet_map_editor.api.wx.ui.block_select import BlockDefine
-from amulet.api.block import Block
-from amulet.api.block_entity import BlockEntity
-from amulet.api.errors import ChunkDoesNotExist
-from amulet_map_editor.api.wx.ui import simple
-from amulet_map_editor.api import image
-import functools
-from functools import reduce
-import operator
-from PIL import Image
+from amulet.api.block import Block  # Represents Minecraft block identifiers and properties.
+from amulet.api.block_entity import BlockEntity  # Associates block-entity NBT with a world position.
+from amulet.api.errors import ChunkLoadError  # Reports unreadable chunks separately from missing ones.
+from amulet.utils.world_utils import decode_long_array, encode_long_array  # Reads and writes packed Java Edition block states.
+from amulet.api.errors import ChunkDoesNotExist  # Handles attempts to read missing chunks.
+from amulet_map_editor.api.wx.ui import simple  # Provides the NBT editing panels.
+from amulet_map_editor.api import image  # Provides Amulet artwork for NBT and item controls.
+import functools  # Passes placement details to the map-art controls.
+from functools import reduce  # Follows a series of keys to find a value inside NBT.
+import operator  # Looks up the next key or list position while reading NBT.
+from PIL import Image  # Loads and processes atlas, banner and map-art images.
+# Identifies the version selector in block configuration controls.
 from amulet_map_editor.api.wx.ui.version_select import VersionSelect
 nbt_resources = image.nbt
-import json
-import hashlib
+import json  # Reads atlas and add-on data and writes recovery records.
+import hashlib  # Records SHA-256 checksums for selected-container recovery data.
+# Identifies editable lists and mappings in the NBT editor.
 from collections.abc import MutableMapping, MutableSequence
-import abc
-from amulet_nbt import *
-import os
-from os.path import exists
-from pathlib import Path
+import abc  # Recognizes tag types shown in the NBT editor.
+from amulet_nbt import *  # Provides NBT tag types, readers, writers and text conversion.
+import os  # Works with file paths and replaces completed files in one step.
+from os.path import exists  # Checks whether region files and other tool data already exist.
+from pathlib import Path  # Handles paths for add-on packs, atlas files and recovery records.
+# Responds to edits in block property controls.
 from amulet_map_editor.api.wx.ui.block_select.properties import EVT_PROPERTIES_CHANGE
-import base64
-import io
-import wx.lib.scrolledpanel as scrolled
+import base64  # Decodes atlas artwork and encodes recovery record bytes.
+import io  # Opens embedded image data as in-memory streams.
+import wx.lib.scrolledpanel as scrolled  # Provides scrollable item name, lore and tool panels.
 ORIGINAL_REPOSITORY_URL = "https://github.com/PREMIEREHELL/Amulet-Plugins"
 COMMUNITY_REPOSITORY_URL = "https://github.com/ZeroTraceAPI/Amulet-Plugins"
 
 def _ui_dpi_scale(window):
+    """Returns a display scale between 100% and 225% for interface sizing."""
     scale = 1.0
     try:
         getter = getattr(window, "GetDPIScaleFactor", None)
@@ -86,11 +106,17 @@ def _ui_dpi_scale(window):
     return max(1.0, min(2.25, scale))
 
 def _ui_metric(window, at_100, at_225):
+    """Adjusts interface sizes continuously from 100% to 225% display scaling."""
     scale = _ui_dpi_scale(window)
     t = (scale - 1.0) / 1.25
     return int(round(float(at_100) + (float(at_225) - float(at_100)) * t))
 
 def _ui_metric_three(window, at_100, at_150, at_225):
+    """Adjusts control sizes between 100%, 150%, and 225% display scaling.
+
+    Some artwork and controls need a separate size at 150% scaling.
+    Sizes change smoothly between all three settings.
+    """
     scale = _ui_dpi_scale(window)
     if scale <= 1.5:
         t = (scale - 1.0) / 0.5
@@ -99,6 +125,10 @@ def _ui_metric_three(window, at_100, at_150, at_225):
     return int(round(float(at_150) + (float(at_225) - float(at_150)) * t))
 
 def _ui_is_1440p_150(window):
+    """Identifies the compact layout for a 2560 x 1440 display at 150% scaling.
+
+    Uses the general layout if display information is unavailable.
+    """
     try:
         scale = _ui_dpi_scale(window)
         if not 1.45 <= scale <= 1.55:
@@ -117,6 +147,7 @@ def _float_on_parent_style(base=wx.DEFAULT_FRAME_STYLE):
     return base | wx.FRAME_FLOAT_ON_PARENT
 
 def _clamp_window_to_display(window, width_fraction=0.96, height_fraction=0.92):
+    """Keeps a top-level window fully inside the current usable display rectangle."""
     try:
         rect = wx.GetClientDisplayRect()
         size = window.GetSize()
@@ -134,72 +165,10 @@ def _clamp_window_to_display(window, width_fraction=0.96, height_fraction=0.92):
         pass
 
 if TYPE_CHECKING:
-    from amulet.api.level import BaseLevel
-    from amulet_map_editor.programs.edit.api.canvas import EditCanvas
+    from amulet.api.level import BaseLevel  # Annotates the world supplied to the plugin.
+    from amulet_map_editor.programs.edit.api.canvas import EditCanvas  # Annotates the canvas supplied to the plugin.
 
-def find_end_of_compounds(data):
-    def parse_compound(data, offset):
-        while offset < len(data):
-            tag_type = data[offset]
-            offset += 1
-            if tag_type == 0x00:
-                break
-            name_length = int.from_bytes(data[offset:offset + 2], byteorder='little')
-            offset += 2 + name_length
-            offset = parse_tag(data, offset, tag_type)
-        return offset
-
-    def parse_tag(data, offset, tag_type):
-        size_map = {
-            0x01: 1,
-            0x02: 2,
-            0x03: 4,
-            0x04: 8,
-            0x05: 4,
-            0x06: 8,
-        }
-        if tag_type in size_map:
-            offset += size_map[tag_type]
-        elif tag_type == 0x07:
-            length = int.from_bytes(data[offset:offset + 4], byteorder='little')
-            offset += 4 + length
-        elif tag_type == 0x08:
-            length = int.from_bytes(data[offset:offset + 2], byteorder='little')
-            offset += 2 + length
-        elif tag_type == 0x09:
-            list_type = data[offset]
-            offset += 1
-            length = int.from_bytes(data[offset:offset + 4], byteorder='little')
-            offset += 4
-            for _ in range(length):
-                offset = parse_tag(data, offset, list_type)
-        elif tag_type == 0x0A:
-            offset = parse_compound(data, offset)
-        elif tag_type == 0x0B:
-            length = int.from_bytes(data[offset:offset + 4], byteorder='little')
-            offset += 4 + length * 4
-        elif tag_type == 0x0C:
-            length = int.from_bytes(data[offset:offset + 4], byteorder='little')
-            offset += 4 + length * 8
-        return offset
-
-    offset = 4
-    cnt = 0
-    num_compounds = int.from_bytes(data[:4], byteorder='little')
-    while offset < len(data):
-        if data[offset:offset + 3] == b'\x0A\x00\x00':
-            offset = parse_compound(data, offset + 3)
-            cnt += 1
-            if cnt == num_compounds:
-                break
-        elif data[offset] == 0x00:
-            break
-        else:
-            raise ValueError("Invalid NBT data")
-
-    return offset
-
-def block_enty_raw_cords(x, y, z):
+def block_enty_raw_cords(x, y, z):  # Serializes empty coordinate tags for raw block-entity data.
     data = CompoundTag({'x': IntTag(), 'y': IntTag(), 'z': IntTag()}).to_nbt(compressed=False, little_endian=True)
     return data[3:-1]
 
@@ -242,7 +211,7 @@ def get_y_range(test_val):
         return (0, 255)
     elif test_val == b'' or 'minecraft:overworld' == test_val:
         return (-64, 319)
-
+# Inventory Editor
 WINDOW = {}
 TAGITEMS = ['firework, bundle, chest, barrel, dispenser, shulker_box',
             'enchanted_book', 'helmet', 'chestplate', 'leggings','boots',
@@ -346,8 +315,10 @@ categories = {
         "Enchanted_Books": [1497, 1498, 1499, 1500, 1501, 1502, 1503, 1504, 1505, 1506, 1507, 1508, 1509, 1510, 1511, 1512, 1513, 1514, 1515, 1516, 1517, 1518, 1519, 1520, 1521, 1522, 1523, 1524, 1525, 1526, 1527, 1528, 1529, 1530, 1531, 1532, 1533, 1534, 1535, 1536, 1537, 1538, 1539, 1540, 1541, 1542, 1543, 1544, 1545, 1546, 1547, 1548, 1549, 1550, 1551, 1552, 1553, 1554, 1555, 1556, 1557, 1558, 1559, 1560, 1561, 1562, 1563, 1564, 1565, 1566, 1567, 1568, 1569, 1570, 1571, 1572, 1573, 1574, 1575, 1576, 1577, 1578, 1579, 1580, 1581, 1582, 1583, 1584, 1585, 1586, 1587, 1588, 1589, 1590, 1591, 1592, 1593, 1594, 1595, 1596, 1597, 1598, 1599, 1600, 1601, 1602, 1603, 1604, 1605, 1606, 1607, 1608, 1609, 1610, 1611, 1612, 1613, 1614, 1615, 1616, 1617, 1618],
     },
 }
-
-
+# Inventory slot-menu categories use stable item IDs rather than atlas positions.
+# This prevents new atlas entries from shifting existing menu classifications.
+# Items are grouped by their in-game type; technical entries remain separate
+# from ordinary building, decoration and equipment choices.
 SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                 'spruce_planks',
                                 'birch_planks',
@@ -2384,7 +2355,13 @@ SLOT_MENU_CATEGORIES = {'Building Blocks': {'Planks': ['oak_planks',
                                                 'item.campfire',
                                                 'melon']}}
 
+# The native slot menu groups standard items by function and type.
+# Internal, state, operator, Education, alias, and legacy identifiers appear
+# under Technical / Legacy.
 
+# Some Deepslate icons have translucent interior pixels that can appear as
+# pale streaks on light Windows menus. Only the menu artwork is corrected;
+# the Item Atlas and Catalog artwork remain unchanged.
 MENU_ALPHA_REPAIR_IDS = {
     'polished_deepslate',
     'polished_deepslate_slab',
@@ -2397,7 +2374,8 @@ MENU_ALPHA_REPAIR_IDS = {
     'deepslate_brick_wall',
 }
 
-
+# Native slot menus group by item type, then sort alphabetically.
+# Larger mixed-material groups use additional separators.
 MENU_GROUPED_SUBGROUPS = {
     'Walls', 'Fences', 'Fence_Gates', 'Stairs', 'Slabs', 'Doors', 'Trapdoors',
     'Logs', 'Boats', 'Chests', 'Beds',
@@ -2626,91 +2604,91 @@ valid_enchants = {
             'shield' : [17,26, 27, 28]
         }
 enchantment_applicability = {
-    0: ["armor"],
-    1: ["armor"],
-    2: ["boots"],
-    3: ["armor"],
-    4: ["armor"],
-    5: ["armor"],
-    6: ["helmet"],
-    7: ["boots"],
-    8: ["helmet"],
-    9: ["sword", "axe"],
-    10: ["sword", "axe"],
-    11: ["sword", "axe"],
-    12: ["sword"],
-    13: ["sword"],
-    14: ["sword"],
-    15: ["tool"],
-    16: ["tool"],
-    17: ["armor", "tool", "weapon", "elytra", "mace", "shield"],
-    18: ["tool"],
-    19: ["bow"],
-    20: ["bow"],
-    21: ["bow"],
-    22: ["bow"],
-    23: ["fishing_rod"],
-    24: ["fishing_rod"],
-    25: ["boots"],
-    26: ["armor", "tool", "weapon", "elytra", "mace", "shield"],
-    27: ["armor", "elytra", "shield"],
-    28: ["armor", "tool", "weapon", "elytra", "mace", "shield"],
-    29: ["trident"],
-    30: ["trident"],
-    31: ["trident"],
-    32: ["trident"],
-    33: ["crossbow"],
-    34: ["crossbow"],
-    35: ["crossbow"],
-    36: ["boots"],
-    37: ["leggings"],
-    38: ["mace"],
-    39: ["mace"],
-    40: ["mace"],
+    0: ["armor"],  # Protection
+    1: ["armor"],  # Fire Protection
+    2: ["boots"],  # Feather Falling
+    3: ["armor"],  # Blast Protection
+    4: ["armor"],  # Projectile Protection
+    5: ["armor"],  # Thorns
+    6: ["helmet"],  # Respiration
+    7: ["boots"],  # Depth Strider
+    8: ["helmet"],  # Aqua Affinity
+    9: ["sword", "axe"],  # Sharpness
+    10: ["sword", "axe"],  # Smite
+    11: ["sword", "axe"],  # Bane of Arthropods
+    12: ["sword"],  # Knockback
+    13: ["sword"],  # Fire Aspect
+    14: ["sword"],  # Looting
+    15: ["tool"],  # Efficiency
+    16: ["tool"],  # Silk Touch
+    17: ["armor", "tool", "weapon", "elytra", "mace", "shield"],  # Unbreaking
+    18: ["tool"],  # Fortune
+    19: ["bow"],  # Power
+    20: ["bow"],  # Punch
+    21: ["bow"],  # Flame
+    22: ["bow"],  # Infinity
+    23: ["fishing_rod"],  # Luck of the Sea
+    24: ["fishing_rod"],  # Lure
+    25: ["boots"],  # Frost Walker
+    26: ["armor", "tool", "weapon", "elytra", "mace", "shield"],  # Mending
+    27: ["armor", "elytra", "shield"],  # Curse of Binding
+    28: ["armor", "tool", "weapon", "elytra", "mace", "shield"],  # Curse of Vanishing
+    29: ["trident"],  # Impaling
+    30: ["trident"],  # Riptide
+    31: ["trident"],  # Loyalty
+    32: ["trident"],  # Channeling
+    33: ["crossbow"],  # Multishot
+    34: ["crossbow"],  # Piercing
+    35: ["crossbow"],  # Quick Charge
+    36: ["boots"],  # Soul Speed
+    37: ["leggings"],  # Swift Sneak
+    38: ["mace"],  # Wind Burst
+    39: ["mace"],  # Density
+    40: ["mace"],  # Breach
 }
 max_levels = {
-    8: 1,
-    11: 5,
-    3: 4,
-    32: 1,
-    27: 1,
-    28: 1,
-    7: 3,
-    15: 5,
-    2: 4,
-    13: 2,
-    1: 4,
-    21: 1,
-    18: 3,
-    25: 2,
-    29: 5,
-    22: 1,
-    12: 2,
-    14: 3,
-    31: 3,
-    23: 3,
-    24: 3,
-    26: 1,
-    33: 1,
-    34: 1,
-    19: 5,
-    4: 4,
-    0: 4,
-    20: 2,
-    35: 3,
-    6: 3,
-    30: 3,
-    9: 5,
-    16: 1,
-    10: 5,
-    36: 3,
-    5: 3,
-    17: 3,
-    37: 3,
-    40: 4,
-    39: 5,
-    38: 3,
-    41: 3
+    8: 1,    # Aqua Affinity
+    11: 5,   # Bane of Arthropods
+    3: 4,    # Blast Protection
+    32: 1,   # Channeling
+    27: 1,   # Curse of Binding
+    28: 1,   # Curse of Vanishing
+    7: 3,    # Depth Strider
+    15: 5,   # Efficiency
+    2: 4,    # Feather Falling
+    13: 2,   # Fire Aspect
+    1: 4,    # Fire Protection
+    21: 1,   # Flame
+    18: 3,   # Fortune
+    25: 2,   # Frost Walker
+    29: 5,   # Impaling
+    22: 1,   # Infinity
+    12: 2,   # Knockback
+    14: 3,   # Looting
+    31: 3,   # Loyalty
+    23: 3,   # Luck of the Sea
+    24: 3,   # Lure
+    26: 1,   # Mending
+    33: 1,   # Multishot
+    34: 1,   # Piercing
+    19: 5,   # Power
+    4: 4,    # Projectile Protection
+    0: 4,    # Protection
+    20: 2,   # Punch
+    35: 3,   # Quick Charge
+    6: 3,    # Respiration
+    30: 3,   # Riptide
+    9: 5,    # Sharpness
+    16: 1,   # Silk Touch
+    10: 5,   # Smite
+    36: 3,   # Soul Speed
+    5: 3,    # Thorns
+    17: 3,   # Unbreaking
+    37: 3,   # Swift Sneak
+    40: 4,   # Breach
+    39: 5,   # Density
+    38: 3,   # Wind Burst
+    41: 3    # Lunge
 }
 trims_dict = {
     "Sentry": "sentry", "Vex": "vex", "Wild": "wild", "Coast": "coast",
@@ -2752,10 +2730,12 @@ _INVENTORY_DAMAGE_VARIANT_ITEMS = frozenset((
 
 
 def _inventory_atlas_item_id(item, atlas):
+    """Resolves saved Bedrock Edition item values to their inventory atlas identifiers."""
     if not item or 'Name' not in item:
         return ''
     full_name = item['Name'].py_str
     item_name = full_name[10:] if full_name.startswith('minecraft:') else full_name
+    # Resolves Bedrock Edition's Magma Block identifier to its existing atlas entry.
     if full_name == 'minecraft:magma' and 'magma' not in atlas and 'magma_block' in atlas:
         return 'magma_block'
     damage = getattr(item.get('Damage'), 'py_int', 0)
@@ -2767,13 +2747,16 @@ def _inventory_atlas_item_id(item, atlas):
             return variant_name
     return item_name
 
+
 _EQUIPMENT_SWAP_GROUPS = (
     ('Armor', ('Helmets', 'Chestplates', 'Leggings', 'Boots', 'Horse_Armor', 'Nautilus_Armor')),
     ('Combat', ('Swords', 'Spears')),
     ('Tools & Utilities', ('Pickaxes', 'Axes', 'Shovels', 'Hoes')),
 )
 
+
 def _equipment_swap_options(item, atlas):
+    """Lists replacements in the same supported vanilla equipment family."""
     if not item:
         return None, ()
     name = getattr(item.get('Name'), 'py_str', '')
@@ -2790,7 +2773,9 @@ def _equipment_swap_options(item, atlas):
                 )
     return None, ()
 
+
 def _equipment_swap_data(item, item_id):
+    """Preserves item data and resets durability for equipment that wears down."""
     result = copy.deepcopy(item)
     result['Name'] = StringTag('minecraft:' + item_id)
     damage = result.get('Damage')
@@ -2804,14 +2789,22 @@ def _equipment_swap_data(item, item_id):
             tag['Damage'] = type(wear)(0)
     return result
 
+
 def _inventory_item_index(items, slot, path):
+    """Resolves fixed equipment positions or a dynamic inventory Slot tag.
+
+    Bedrock Edition's root Armor and Offhand arrays use their list positions for the
+    editor's visual slots. Other inventories identify entries by the Slot tag.
+    """
     if len(path) == 1 and path[0] in ('Armor', 'Offhand'):
         return slot if 0 <= slot < len(items) else None
     return next(
         (index for index, item in enumerate(items)
          if item.get('Slot', IntTag(-99)).py_int == slot), None)
 
+
 def _inventory_clear_slot(items, slot, path):
+    """Removes a dynamic item or empties a fixed equipment position."""
     if len(path) == 1 and path[0] in ('Armor', 'Offhand'):
         if not 0 <= slot < len(items):
             return
@@ -2829,7 +2822,9 @@ def _inventory_clear_slot(items, slot, path):
                     and getattr(item.get('Slot'), 'py_int', None) == slot):
                 items.pop(index)
 
+
 def _inventory_drop_slot_at(screen_point, source):
+    """Resolves live visible slots by screen position, independent of capture."""
     def inside(slot):
         try:
             return (isinstance(slot, IconButton)
@@ -2843,7 +2838,7 @@ def _inventory_drop_slot_at(screen_point, source):
     for slot in source.editor.slot_map.values():
         if inside(slot):
             return slot
-
+    # Allows nested item-container windows to remain accessible.
     for frame in wx.GetTopLevelWindows():
         if not isinstance(frame, InventoryEditor) or frame is source.editor:
             continue
@@ -2858,6 +2853,7 @@ def _inventory_drop_slot_at(screen_point, source):
 DRAG_DATA_SOURCE = collections.defaultdict(dict)
 DRAG_DATA_TARGET = collections.defaultdict(dict)
 def get_item_type(item_id):
+    """Returns the type of item in the slot based on its ID or tag."""
     types = [
         "sword", "spear", "pickaxe", "axe", "shovel", "hoe",
         "helmet", "chestplate", "leggings", "boots",
@@ -2868,7 +2864,7 @@ def get_item_type(item_id):
     ]
     return next((t for t in types if t in item_id), "Not in list")
 
-def check_set_default_book(bedrock_id):
+def check_set_default_book(bedrock_id): # Checks and sets the book data.
     if "enchanted_book:" in str(bedrock_id):
         tag_key = int(str(bedrock_id).split(':')[1])
         selected = enchanted_books_map[tag_key]
@@ -2897,7 +2893,7 @@ class PlayersData:
     def get_loaded_players_list(self):
         return [x for x in self.dict_of_player_data.keys()]
 
-    def load_players_data(self):
+    def load_players_data(self):  # Reads local and server player records separately.
         for k, v in self.leveldb.iterate(start=b'~local_player'
                 , end=b'~local_player' * 2):
             if b'~local_player' in k:
@@ -2929,16 +2925,20 @@ class PlayersData:
             self.player_data = player_data
             self.player_id = player_id
             self.world = world
+            # Shares history with the other inventory windows for this record.
             self.inventory_undo = collections.deque(maxlen=20)
             self.inventory_redo = collections.deque(maxlen=self.inventory_undo.maxlen)
 
         def record_inventory_edit(self, data, counts):
+            """Records an edit and clears redo history from the previous edit sequence."""
             self.inventory_undo.append((data, counts))
             self.inventory_redo.clear()
 
         def clear_inventory_history(self):
+            """Clears both histories after a successful inventory save."""
             self.inventory_undo.clear()
             self.inventory_redo.clear()
+
         def update(self, nbt):
             self.player_data = nbt
         def clear(self):
@@ -2963,12 +2963,12 @@ class PlayersData:
 
         def __getitem__(self, keys):
             if isinstance(keys, ListTag) and keys and isinstance(keys[-1], CompoundTag) and "Slot" in keys[-1]:
-
+                # Special inventory-style access with {"Slot": N}
                 slot_target = keys[-1]["Slot"]
                 list_keys = keys[:-1]
                 return self.get_or_create_slot_item(list_keys, slot_target)
             else:
-
+                # Normal nested traversal
                 current = self.player_data
 
                 for key in keys:
@@ -2977,7 +2977,7 @@ class PlayersData:
                         current = current[key]
                     elif isinstance(current, (list, ListTag)):
                         if len(current) == 0:
-                            raise KeyError(f"No Entrys: {key}")
+                            raise KeyError(f"No entries for {key}")
                         else:
                             for i,x in enumerate(current):
                                 if x.get('Slot', IntTag(-9999)).py_int == key:
@@ -2991,7 +2991,6 @@ class PlayersData:
                 return current
 
         def __setitem__(self, keys, value):
-
             current, last_key = self._traverse(keys)
             current[last_key] = value
 
@@ -3027,6 +3026,7 @@ class PlayersData:
                 return self.world
 
         def save_player(self):
+            """Updates NBT data based on the current input fields."""
 
             nbt = self.player_data
             raw_nbt = nbt.save_to(compressed=False, little_endian=True,
@@ -3035,19 +3035,23 @@ class PlayersData:
             print("Saved to World Updated NBT Data:", self.player_id.encode())
 
         def get_or_create_slot_item(self, keys, slot_value):
+            """Finds or creates a CompoundTag with Slot=slot_value inside a ListTag."""
             current = self[keys]
             if not isinstance(current, ListTag):
                 raise TypeError("Target is not a list")
 
+            # Finds an existing item with Slot == slot_value when available
             for item in current:
                 if isinstance(item, CompoundTag) and item.get("Slot") == slot_value:
                     return item
 
+            # Creates and appends an item when no matching slot exists
             new_item = CompoundTag({"Slot": slot_value})
             current.append(new_item)
             return new_item
-BANNER = {}
+BANNER = {}  # TOP LAYER STENCILS
 def _addon_translation_item_id(key):
+    """Resolves supported Bedrock Edition localization keys to inventory item identifiers."""
     if key.startswith('item.'):
         item_id = key[5:]
         if item_id.endswith('.desc'):
@@ -3070,6 +3074,7 @@ def _addon_translation_item_id(key):
 
 
 def _read_addon_packs(path):
+    """Reads item definitions, item textures and English labels from extracted Bedrock Edition packs."""
     source = Path(path)
     if not source.is_dir():
         raise ValueError("Select an extracted Bedrock Edition pack folder.")
@@ -3215,6 +3220,7 @@ def _read_addon_packs(path):
 
 
 def _find_world_addon_folders(world_path):
+    """Matches selected world's pack references to installed extracted pack folders."""
     root = Path(world_path)
     if not root.is_dir():
         raise ValueError('The current world directory could not be found.')
@@ -3282,6 +3288,10 @@ def _find_world_addon_folders(world_path):
     return found, missing
 
 class _AtlasBitmapCache(dict):
+    """Stores scaled item artwork and creates Windows bitmaps on request.
+
+    Windows retains images instead of native bitmaps in this cache.
+    """
     def store_image(self, key, image):
         self[key] = image if wx.Platform == "__WXMSW__" else image.ConvertToBitmap()
 
@@ -3294,6 +3304,7 @@ class _AtlasBitmapCache(dict):
             return self[key]
         return default
 
+# UI artwork uses separate 16 x 16 cells rather than item atlas coordinates.
 _UI_SLOT_ICON_LAYOUT = {
     'empty_armor_slot_helmet': (0, 0),
     'empty_armor_slot_chestplate': (16, 0),
@@ -3302,6 +3313,7 @@ _UI_SLOT_ICON_LAYOUT = {
     'empty_armor_slot_shield': (64, 0),
 }
 
+# Slot descriptions identify equipment positions without assigning an item ID.
 _UI_SLOT_LABELS = {
     'empty_armor_slot_helmet': 'Empty Helmet Slot',
     'empty_armor_slot_chestplate': 'Empty Chestplate Slot',
@@ -3311,9 +3323,12 @@ _UI_SLOT_LABELS = {
 }
 
 class IconResources:
-    _instance = None
+    _instance = None  # Class-level instance reference
 
     def __new__(cls, *args, **kwargs):
+        """
+        Shares one IconResources instance so windows can reuse loaded artwork.
+        """
         if not cls._instance:
             cls._instance = super(IconResources, cls).__new__(cls, *args, **kwargs)
         return cls._instance
@@ -3321,6 +3336,14 @@ class IconResources:
     def __init__(self):
         if not hasattr(self, '_initialized'):
             def get_resource_path(filename):
+                """Locates a bundled or local resource without network access.
+
+                Amulet may load the plugin from a different location than its
+                operations folder. Checks nearby files, application resource
+                folders, the operations folder and other module search paths.
+                The standard Item Atlas also supports a remembered location
+                and a file picker if it cannot be found automatically.
+                """
                 requested_name = Path(filename).name
                 candidates = []
                 candidate_seen = set()
@@ -3339,6 +3362,7 @@ class IconResources:
 
                 source_dir = Path(__file__).resolve().parent
 
+                # Local paths adjacent to the plugin source.
                 for directory in (
                     source_dir,
                     source_dir / "data",
@@ -3351,11 +3375,14 @@ class IconResources:
                 ):
                     add_candidate(directory / requested_name)
 
+                # PyInstaller extraction locations, when applicable.
                 if hasattr(sys, "_MEIPASS"):
                     bundle_dir = Path(sys._MEIPASS)
                     add_candidate(bundle_dir / requested_name)
                     add_candidate(bundle_dir / "data" / requested_name)
 
+                # Amulet's user operation directory is independent of where the
+                # main application executable is installed or later moved.
                 local_app_data = os.environ.get("LOCALAPPDATA")
                 operations_dir = None
                 if local_app_data:
@@ -3369,6 +3396,8 @@ class IconResources:
                     add_candidate(operations_dir / requested_name)
                     add_candidate(operations_dir / "data" / requested_name)
 
+                # A remembered explicit path belongs only to item_atlas.json.
+                # The optional item_atlas_128.json is resolved independently.
                 if requested_name.lower() == "item_atlas.json":
                     pointer_files = [source_dir / "Multi_TOOLS_item_atlas_path.txt"]
                     if operations_dir is not None:
@@ -3389,6 +3418,8 @@ class IconResources:
                         except Exception:
                             pass
 
+                # Some Amulet loaders add the original operation directory to
+                # sys.path even when __file__ resolves somewhere else.
                 for raw_path in sys.path:
                     try:
                         if not raw_path:
@@ -3408,6 +3439,8 @@ class IconResources:
                     except Exception:
                         pass
 
+                # Explicit local browse fallback. This is user-initiated and
+                # performs no network access or filesystem-wide scan.
                 if requested_name.lower() == "item_atlas.json" and wx.GetApp():
                     default_dir = source_dir
                     if operations_dir is not None and operations_dir.is_dir():
@@ -3425,7 +3458,7 @@ class IconResources:
                         if dialog.ShowModal() == wx.ID_OK:
                             chosen = Path(dialog.GetPath())
                             if chosen.is_file():
-
+                                # Retains the explicit choice where possible.
                                 target_pointer = (
                                     operations_dir
                                     / "Multi_TOOLS_item_atlas_path.txt"
@@ -3454,21 +3487,28 @@ class IconResources:
             self.addon_icon_ids = set()
             self.addon_base_icons = {}
             self.catalog_window = None
+            # Reuses complete images between newly constructed Catalog windows.
             self._catalog_image_cache = {}
-            self.items_id = []
-
+            self.items_id = []  # List to store item ids
+            # legacy_icon_cache always contains the authoritative 32 x 32 atlas
+            # cells. highres_icon_cache contains only optional 128 x 128 cells.
+            # icon_cache is the preferred source for display: high-res when an
+            # ID is present there, otherwise the legacy 32 x 32 image.
             self.legacy_icon_cache = {}
             self.highres_icon_cache = {}
             self.icon_cache = {}
-            self.ui_icon_cache = {}
-            self.scaled_cache = _AtlasBitmapCache()
-            self.ui_scaled_cache = _AtlasBitmapCache()
-            self.ui_dpi_scaled_cache = _AtlasBitmapCache()
-            self.scaled_cache32 = _AtlasBitmapCache()
-            self.dpi_scaled_cache = _AtlasBitmapCache()
+            self.ui_icon_cache = {}  # Original 16 x 16 interface artwork
+            self.scaled_cache = _AtlasBitmapCache()  # Cache for 64 x 64 logical item icons
+            # UI caches remain separate from item selection and add-on overrides.
+            self.ui_scaled_cache = _AtlasBitmapCache()  # Default 64 x 64 placeholders
+            self.ui_dpi_scaled_cache = _AtlasBitmapCache()  # DPI-specific placeholders
+            self.scaled_cache32 = _AtlasBitmapCache()  # Native menu bitmaps prefer high-res masters, legacy fallback
+            self.dpi_scaled_cache = _AtlasBitmapCache()  # (item id, logical size, scale) -> DPI-aware bitmap
             self.highres_data = {}
             self.highres_atlas_path = None
 
+            # Loads the item atlas strictly from local plugin resources.
+            # Atlas loading does not download files automatically.
             json_path = get_resource_path("data/item_atlas.json")
             if json_path is None:
                 searched = "\n".join(
@@ -3478,7 +3518,7 @@ class IconResources:
                 )
                 message = (
                     "Multi TOOLS could not find item_atlas.json.\n\n"
-                    "Place a local copy beside Multi_Plugins.py, in a data folder, "
+                    "Place a local copy beside the plugin file, in a data folder, "
                     "or select it when prompted.\n"
                     "This fork does not download plugin data automatically.\n\n"
                     "Searched locations:\n"
@@ -3521,6 +3561,8 @@ class IconResources:
 
             self.data.setdefault("banner", {})
 
+            # The optional high-resolution atlas loads only from local / bundled locations.
+            # A remembered item_atlas.json pointer is excluded from its resolution.
             highres_path = get_resource_path("data/item_atlas_128.json")
             if highres_path is not None:
                 try:
@@ -3540,9 +3582,14 @@ class IconResources:
                         f"using the legacy atlas only. Error: {e}"
                     )
 
+            # Loads the compatibility atlas first, then overlays only matching IDs
+            # from the optional 128 x 128 atlas. Metadata / order remains owned by
+            # item_atlas.json so category / range behavior cannot move silently.
             self.load_icon_cache(self.data, self.highres_data)
             self.load_ui_icon_cache(self.data)
 
+            # Decoded wx.Images are cached separately, so the large base64
+            # payloads are no longer needed in the metadata dictionaries.
             self.data.pop('atlas', None)
             self.data.pop('ui', None)
             if isinstance(self.highres_data, dict):
@@ -3550,6 +3597,7 @@ class IconResources:
             self._initialized = True
 
     def load_addon_source(self, path):
+        """Loads selected extracted-pack item images into the existing icon caches."""
         packs = _read_addon_packs(path)
         if not packs:
             return []
@@ -3564,6 +3612,7 @@ class IconResources:
         return packs
 
     def _refresh_addon_icons(self):
+        # Invalidates reusable artwork when add-on packs change.
         self._catalog_image_cache.clear()
         for item_id, original in self.addon_base_icons.items():
             for name, value in original.items():
@@ -3627,33 +3676,47 @@ class IconResources:
 
     @property
     def get_items_id(self):
+        """Returns the list of item IDs."""
         return self.items_id
 
     @property
     def get_json_data(self):
+        """Returns the JSON data for the items."""
         return self.data
 
     @property
     def get_icon_cache(self):
+        """Returns the preferred source cache (128 px where available)."""
         return self.icon_cache
 
     @property
     def get_legacy_icon_cache(self):
+        """Returns the authoritative 32 x 32 compatibility source cache."""
         return self.legacy_icon_cache
 
     @property
     def get_highres_icon_cache(self):
+        """Returns optional high-resolution source cells keyed by Bedrock Edition ID."""
         return self.highres_icon_cache
 
     @property
     def get_scaled_cache(self):
+        """Returns the icon cache dictionary."""
         return self.scaled_cache
 
     @property
     def get_scaled_cache32(self):
+        """Returns the icon cache dictionary."""
         return self.scaled_cache32
 
     def _make_native_menu_image(self, item_id, img):
+        """Returns a 32 x 32 image for the native popup menu.
+
+        Corrects translucent interior pixels in selected Deepslate icons to
+        prevent pale streaks on light Windows menu backgrounds. Blends those
+        pixels against black and makes them opaque, while preserving softened
+        edges and transparent backgrounds. Other item artwork is unchanged.
+        """
         if item_id not in MENU_ALPHA_REPAIR_IDS or not img.HasAlpha():
             return img
 
@@ -3664,6 +3727,8 @@ class IconResources:
             alpha = numpy.frombuffer(bytes(img.GetAlpha()), dtype=numpy.uint8).copy()
             alpha = alpha.reshape((height, width))
 
+            # Marks pixels touching true exterior transparency. Those retain the
+            # original alpha so the outer silhouette stays antialiased.
             zero = alpha == 0
             near_zero = numpy.zeros_like(zero)
             for dy in (-1, 0, 1):
@@ -3699,8 +3764,16 @@ class IconResources:
         return img
 
     def load_icon_cache(self, atlas, highres_atlas=None):
+        """Loads the standard Item Atlas and optional 128 px artwork.
+
+        The standard atlas defines the available items, their names and order,
+        and provides fallback artwork. The optional high-resolution atlas
+        replaces artwork for matching item IDs without adding items or changing
+        their categories.
+        """
 
         def load_base64_imagefile(data):
+            """Decodes a raw-base64 or data-URI PNG atlas into wx.Image."""
             atlas_blob = data.get('atlas') if isinstance(data, dict) else None
             if not atlas_blob:
                 return None
@@ -3716,6 +3789,7 @@ class IconResources:
                 return None
 
         def scale_source(img, width, height):
+            """Smooths artwork when reducing its size and preserves pixel edges when enlarging it."""
             if img is None or not img.IsOk():
                 return None
             shrinking = img.GetWidth() > width or img.GetHeight() > height
@@ -3745,6 +3819,7 @@ class IconResources:
         if legacy_image is None or not legacy_image.IsOk():
             return
 
+        # Preserves the legacy atlas as the compatibility / menu authority.
         for item_id, data in self.data.items():
             if isinstance(data, dict) and "icon_position" in data:
                 try:
@@ -3760,6 +3835,8 @@ class IconResources:
                 except Exception:
                     continue
 
+        # Overlays only IDs already known to the compatibility atlas. A malformed
+        # optional file never prevents Multi Tools from starting normally.
         highres_image = load_base64_imagefile(highres_atlas) if isinstance(highres_atlas, dict) else None
         if highres_image is not None and highres_image.IsOk():
             meta = highres_atlas.get("_meta", {}) if isinstance(highres_atlas, dict) else {}
@@ -3806,6 +3883,8 @@ class IconResources:
         for item_id in self.items_id:
             legacy = self.legacy_icon_cache.get(item_id)
 
+            # Native popup menus retain compact 32 x 32 bitmaps and use the same
+            # high-resolution masters as the Inventory Editor and Catalog when available.
             menu_source = self.highres_icon_cache.get(item_id)
             if menu_source is None or not menu_source.IsOk():
                 menu_source = legacy
@@ -3823,6 +3902,11 @@ class IconResources:
                 self.scaled_cache.store_image(item_id, scaled_img)
 
     def load_ui_icon_cache(self, data):
+        """Loads the optional embedded UI strip as individual 16 x 16 images.
+
+        UI artwork remains outside the item caches and catalog metadata.
+        Atlases without the UI resource retain blank equipment slots.
+        """
         ui_blob = data.get('ui') if isinstance(data, dict) else None
         if not ui_blob:
             return
@@ -3838,6 +3922,7 @@ class IconResources:
         if ui_image is None or not ui_image.IsOk():
             return
 
+        # Nearest-neighbor enlargement preserves the original pixel artwork.
         nearest_quality = getattr(
             wx, "IMAGE_QUALITY_NEAREST", getattr(wx, "IMAGE_QUALITY_NORMAL", 0)
         )
@@ -3856,12 +3941,18 @@ class IconResources:
                 continue
 
     def get_dpi_ui_bitmap(self, icon_id, window=None, logical_size=64):
+        """Returns a slot placeholder sized to match the displayed item artwork.
+
+        Windows uses actual pixel dimensions for native slot controls and
+        creates bitmaps from cached images as needed.
+        """
         img = self.ui_icon_cache.get(icon_id)
         if img is None or not img.IsOk():
             return self.ui_scaled_cache.get(icon_id, wx.NullBitmap)
 
         scale = _ui_dpi_scale(window) if window is not None else 1.0
 
+        # Reuses or resizes the cached image for Windows slot controls.
         if getattr(wx, "Platform", "") == "__WXMSW__":
             try:
                 pixel_size = int(logical_size)
@@ -3886,6 +3977,7 @@ class IconResources:
             fallback = self.ui_scaled_cache.get(icon_id, wx.NullBitmap)
             return fallback if fallback and fallback.IsOk() else wx.NullBitmap
 
+        # Preserves logical dimensions using bitmap scale information when supported.
         scale_key = round(scale, 3)
         cache_key = (icon_id, int(logical_size), scale_key)
         cached = self.ui_dpi_scaled_cache.get(cache_key)
@@ -3939,12 +4031,18 @@ class IconResources:
         return self.scaled_cache.get(bedrock_id)
 
     def get_dpi_bitmap(self, bedrock_id, window=None, logical_size=64):
+        """Returns an item bitmap sized for the inventory control.
+
+        On Windows, reuses the default 64 px artwork or scales it to the
+        requested pixel size for native inventory controls.
+        """
         img = self.icon_cache.get(bedrock_id)
         if img is None or not img.IsOk():
             return self.scaled_cache.get(bedrock_id, wx.NullBitmap)
 
         scale = _ui_dpi_scale(window) if window is not None else 1.0
 
+        # Windows slot controls use pixel dimensions rather than bitmap scale tags.
         if getattr(wx, "Platform", "") == "__WXMSW__":
             try:
                 pixel_size = int(logical_size)
@@ -3969,6 +4067,7 @@ class IconResources:
             fallback = self.scaled_cache.get(bedrock_id, wx.NullBitmap)
             return fallback if fallback and fallback.IsOk() else wx.NullBitmap
 
+        # Quantises only for cache stability, not for the actual visual size.
         scale_key = round(scale, 3)
         cache_key = (bedrock_id, int(logical_size), scale_key)
         cached = self.dpi_scaled_cache.get(cache_key)
@@ -3983,6 +4082,8 @@ class IconResources:
             getattr(wx, "IMAGE_QUALITY_BILINEAR", getattr(wx, "IMAGE_QUALITY_NORMAL", 0)),
         )
 
+        # Uses a larger bitmap with scale information when supported, so the
+        # artwork remains sharp without increasing its displayed size.
         can_tag_scale = scale > 1.0 and hasattr(wx.Bitmap, "SetScaleFactor")
         physical_size = int(logical_size)
         if can_tag_scale:
@@ -4019,9 +4120,11 @@ class IconResources:
         return bitmap
 
     def get(self, item_id, default=None):
+        """Returns the data for a given item ID, or a default value if not found."""
         return self.addon_item_data.get(item_id, self.data.get(item_id, default))
 
     def get_custom_item_definition(self, item_id):
+        """Returns the active behavior-pack definition for a custom item."""
         if (not isinstance(item_id, str) or item_id.startswith('minecraft:')
                 or re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", item_id) is None):
             return None
@@ -4033,11 +4136,12 @@ class IconResources:
         return None
 
     def _get_catalog_window(self):
+        """Returns the live Catalog window, clearing stale wx wrappers."""
         window = WINDOW.get('catalog')
         if window is None:
             return None
         try:
-
+            # Accessing a deleted wx wrapper raises RuntimeError / PyDeadObjectError.
             window.GetId()
             window.GetHandle()
             return window
@@ -4047,6 +4151,7 @@ class IconResources:
             return None
 
     def _catalog_parent(self, parent, data):
+        """Prefers the InventoryEditor itself as the Catalog owner."""
         try:
             if isinstance(data, wx.Window):
                 return data
@@ -4062,9 +4167,13 @@ class IconResources:
         return window
 
     def open_catalog(self, parent, data, slot):
+        """Opens a live Catalog window, recreating it if its wx object died."""
         catalog_parent = self._catalog_parent(parent, data)
         window = self._get_catalog_window()
 
+        # A global Catalog owned by a different InventoryEditor can be destroyed
+        # when that editor closes. It is recreated under the active editor rather
+        # than retained across parent windows.
         if window is not None:
             try:
                 if window.GetParent() is not catalog_parent:
@@ -4094,6 +4203,7 @@ class IconResources:
         return window
 
     def _clamp_catalog_to_display(self):
+        """Keeps the live Catalog inside the usable desktop area."""
         try:
             window = self._get_catalog_window()
             if window is None:
@@ -4110,12 +4220,13 @@ class IconResources:
             pass
 
     def toggle_catalog(self, parent, data, slot):
+        """Toggles the Catalog while tolerating destroyed native wx windows."""
         window = self._get_catalog_window()
         if window is not None:
             window.end_equipment_change()
         if window is None:
             window = self.open_catalog(parent, data, slot)
-
+            # Positions the Catalog near the mouse pointer.
             try:
                 mouse_x, mouse_y = wx.GetMousePosition()
                 window.Move(mouse_x - 800, mouse_y - 50)
@@ -4134,6 +4245,7 @@ class IconResources:
             self.open_catalog(parent, data, slot)
             return
 
+        # Reuses the Catalog only while the active InventoryEditor owns it.
         catalog_parent = self._catalog_parent(parent, data)
         try:
             if window.GetParent() is not catalog_parent:
@@ -4182,6 +4294,7 @@ _SELECTED_COPPER_CHESTS = frozenset((
 
 
 def _new_selected_container_item(item_id, slot):
+    """Creates the same basic item NBT fields used by the player inventory editor."""
     if (type(slot) is not int or not 0 <= slot < 54
             or not isinstance(item_id, str) or len(item_id) > 128
             or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", item_id)):
@@ -4205,6 +4318,7 @@ def _new_selected_container_item(item_id, slot):
 
 
 def _selected_chest_family(name):
+    """Keeps paired chest variants in the same block family."""
     if name in ("chest", "trapped_chest"):
         return name
     if name in _SELECTED_COPPER_CHESTS:
@@ -4213,6 +4327,7 @@ def _selected_chest_family(name):
 
 
 def _selected_pair_details(nbt):
+    """Reads Bedrock Edition chest pairing fields, refusing incomplete pair metadata."""
     try:
         x_tag, z_tag, lead_tag = (nbt[key] for key in ("pairx", "pairz", "pairlead"))
         x, z, lead = (int(x_tag.py_int), int(z_tag.py_int), int(lead_tag.py_int))
@@ -4224,6 +4339,7 @@ def _selected_pair_details(nbt):
 
 
 def _selected_container_items_by_slot(items, location, max_slots=27):
+    """Validates translated chest item slots without modifying their NBT."""
     if items is not None and not isinstance(items, ListTag):
         raise ValueError(f"The container at {location} has an invalid Items list.")
     slots = {}
@@ -4246,6 +4362,7 @@ def _selected_container_items_by_slot(items, location, max_slots=27):
 
 
 def _selected_chest_pair_link(nbt, location, partner_location):
+    """Validates a chest half's optional link to one adjacent partner."""
     keys = ("pairx", "pairz", "pairlead")
     if not any(key in nbt for key in keys):
         return None
@@ -4256,6 +4373,7 @@ def _selected_chest_pair_link(nbt, location, partner_location):
 
 
 def _selected_chest_facing(block):
+    """Uses the Bedrock Edition facing state when it is available for pair validation."""
     states = block.properties
     for key in ("minecraft:cardinal_direction", "facing_direction",
                 "minecraft:facing_direction"):
@@ -4267,6 +4385,7 @@ def _selected_chest_facing(block):
 
 
 def _selected_native_chest_entity(world, location, dimension):
+    """Reads the native Bedrock Edition pairing tags, not translated Amulet pairing tags."""
     cx, cz = block_coords_to_chunk_coords(location[0], location[2])
     try:
         data = world.level_wrapper.get_raw_chunk_data(cx, cz, dimension)
@@ -4308,6 +4427,7 @@ def _selected_native_chest_entity(world, location, dimension):
 
 def _inspect_selected_double_container(world, selected_location, dimension, name,
                                        selected_entity, selected_pair=None):
+    """Resolves one physical double chest using native one-way pairing metadata."""
     family = _selected_chest_family(name)
     if family is None:
         raise ValueError("This block cannot form a supported double chest.")
@@ -4319,13 +4439,14 @@ def _inspect_selected_double_container(world, selected_location, dimension, name
     x, y, z = selected_location
     neighbor_locations = ((x + 1, y, z), (x - 1, y, z),
                           (x, y, z + 1), (x, y, z - 1))
-
+    # Selection is a precise physical hint, not proof of a stored pair.
     if selected_pair is not None:
         neighbor_locations = tuple(pos for pos in selected_pair if pos != selected_location)
     selected_facing = _selected_chest_facing(selected_block)
     if selected_pair is None and not any(
             k in selected_entity.nbt.compound for k in ("pairx", "pairz", "pairlead")):
-
+        # Preserves the existing single-container path when no adjacent chest
+        # of the same family could be a partner.
         possible = False
         for nearby in neighbor_locations:
             candidate, candidate_entity = world.get_version_block(
@@ -4355,7 +4476,8 @@ def _inspect_selected_double_container(world, selected_location, dimension, name
                 and selected_facing != other_facing):
             continue
         other_raw = _selected_native_chest_entity(world, other_location, dimension)
-
+        # Adjacent copper chests may belong to *different* pairs. A neighbor
+        # linking elsewhere is not evidence that this selected pair is malformed.
         selected_link = None
         other_link = None
         if any(k in selected_raw for k in ("pairx", "pairz", "pairlead")):
@@ -4379,7 +4501,7 @@ def _inspect_selected_double_container(world, selected_location, dimension, name
             raise ValueError("Paired chests with loot tables or active force-unpair data are not supported.")
         first = (selected_location, name, selected_block, selected_entity, selected_link)
         second = (other_location, other_name, other_block, other_entity, other_link)
-
+        # The lead half occupies the first 27 slots of the staged inventory.
         order = ((first, second) if selected_link == 1 or other_link == 0
                  else (second, first))
         matches.append(order)
@@ -4388,7 +4510,7 @@ def _inspect_selected_double_container(world, selected_location, dimension, name
             raise ValueError("The two selected chest blocks have no verified native pairing link.")
         if matches:
             raise ValueError("Multiple adjacent chest links are ambiguous.")
-
+        # Absence of a native link allows an ordinary standalone chest.
         if any(k in selected_raw for k in ("pairx", "pairz", "pairlead")):
             try:
                 px, pz, _ = _selected_pair_details(selected_raw)
@@ -4422,7 +4544,8 @@ def _inspect_selected_double_container(world, selected_location, dimension, name
     raw = None
     cross_chunk_raw = None
     if dimension == "minecraft:overworld":
-
+        # Pins every affected record before editing. A paired chest crossing
+        # a chunk boundary requires coordinated two-record database updates.
         original_records = {}
         try:
             for cx, cz in chunks:
@@ -4451,6 +4574,7 @@ def _inspect_selected_double_container(world, selected_location, dimension, name
 
 
 def _selected_container_items_with_updates(source, changes):
+    """Applies staged slot edits to an NBT list without changing unrelated items."""
     by_slot = {item["Slot"].py_int: copy.deepcopy(item) for item in source}
     for slot, item in changes.items():
         if item is None:
@@ -4461,6 +4585,7 @@ def _selected_container_items_with_updates(source, changes):
 
 
 def _selected_container_sync_amulet_cache(world, snapshot):
+    """Mirrors a verified LevelDB inventory into Amulet without replacing other edits."""
     wrapper = world.level_wrapper
     if wrapper.platform != "bedrock" or snapshot["dimension"] != "minecraft:overworld":
         raise ValueError("Cache synchronization requires a saved container in the Bedrock Edition Overworld.")
@@ -4490,6 +4615,8 @@ def _selected_container_sync_amulet_cache(world, snapshot):
     if set(records) != coords:
         raise ValueError("The saved container chunk records are incomplete.")
 
+    # The disk write has succeeded. These checks affect only the optional
+    # cache mirror and do not reverse the primary Save result.
     db = wrapper.level_db
     for cx, cz in sorted(coords):
         key = struct.pack("<ii", cx, cz) + b"\x31"
@@ -4511,7 +4638,8 @@ def _selected_container_sync_amulet_cache(world, snapshot):
             raise ValueError("The saved Amulet container baseline is incompatible.")
         cached_tags = entity.nbt.compound
         baseline_tags = baseline.compound
-
+        # Skips synchronization across a locally changed chest pair or loot state.
+        # Other tags, including furnace progress, remain owned by Amulet.
         for tag_name in ("pairx", "pairz", "pairlead", "forceunpair",
                          "LootTable", "LootTableSeed"):
             cached = cached_tags.get(tag_name)
@@ -4533,6 +4661,7 @@ def _selected_container_sync_amulet_cache(world, snapshot):
         updated.nbt.compound["Items"] = copy.deepcopy(saved_items)
         prepared.append((pos, block, entity, updated))
 
+    # Preflights both halves before mirroring either.
     applied = []
     try:
         for pos, block, original_entity, updated_entity in prepared:
@@ -4549,7 +4678,8 @@ def _selected_container_sync_amulet_cache(world, snapshot):
             if db.get(key) != records[(cx, cz)]:
                 raise RuntimeError("LevelDB changed during Amulet synchronization.")
     except Exception:
-
+        # Restores only a cache value that is still exactly the value we wrote.
+        # Concurrently changed Amulet block entities are preserved.
         for pos, block, original_entity, updated_entity in reversed(applied):
             try:
                 current_block, current_entity = world.get_version_block(
@@ -4570,6 +4700,7 @@ def _selected_container_sync_amulet_cache(world, snapshot):
 
 
 def _selected_container_accept_verified_save(world, snapshot, updates):
+    """Advances the trusted disk baseline after the direct writer verifies its write."""
     wrapper = world.level_wrapper
     db = wrapper.level_db
     if snapshot.get("is_double"):
@@ -4611,7 +4742,7 @@ def _selected_container_accept_verified_save(world, snapshot, updates):
             revised_half.compound["Items"] = _selected_container_items_with_updates(
                 original_half.compound.get("Items", ()), half_changes)
             updated_halves.append(revised_half)
-
+        # Validates all new inventory slots before modifying the snapshot.
         new_slots = _selected_container_items_by_slot(staged, snapshot["location"], 54)
         half_slots = [_selected_container_items_by_slot(h.compound.get("Items", ()),
                                                   half["location"])
@@ -4640,6 +4771,7 @@ def _selected_container_accept_verified_save(world, snapshot, updates):
 
 
 def _save_selected_container_items_direct(world, snapshot, updates):
+    """Persists selected single-container slot changes in one verified Bedrock Edition record."""
     if snapshot.get("is_double"):
         return _save_selected_double_container_items_direct(world, snapshot, updates)
     wrapper = world.level_wrapper
@@ -4681,7 +4813,8 @@ def _save_selected_container_items_direct(world, snapshot, updates):
         raise ValueError("The selected container did not have a readable raw block-entity record.")
     location = snapshot["location"]
     cx, cz = block_coords_to_chunk_coords(location[0], location[2])
-
+    # The pinned native LevelDB record, not Amulet's dirty cache, is the
+    # authority for the direct Save. Cache conflicts are reported by sync.
     chunk_key = struct.pack("<ii", cx, cz) + b"\x31"
     db = wrapper.level_db
     try:
@@ -4717,7 +4850,9 @@ def _save_selected_container_items_direct(world, snapshot, updates):
     record, original_record = segments[target]
     root = record.compound
     ident = root.get("id")
-
+    # Amulet can translate Bedrock Edition block-entity IDs (for example Chest versus
+    # minecraft:chest). The native ID is validated against the selected block type,
+    # while the exact original raw record and translated block snapshot remain pinned.
     native_ids = (_SELECTED_MACHINE_CONTAINERS[name][1]
                   if name in _SELECTED_MACHINE_CONTAINERS else
                   {"Chest", "minecraft:chest"} if name in ("chest", "trapped_chest") else
@@ -4742,7 +4877,9 @@ def _save_selected_container_items_direct(world, snapshot, updates):
         if slot in raw_slots or not 0 <= slot < capacity:
             raise ValueError("The raw container has duplicate or invalid item slots.")
         raw_slots[slot] = (item["Name"].py_str, item["Count"].py_int, index)
-
+    # Names may be translated by Amulet when it builds the preview. The pinned
+    # raw LevelDB record is authoritative; occupied slots and counts must match,
+    # while raw item IDs may differ from their translated aliases.
     if (set(raw_slots) != set(snapshot["slots"])
             or any(raw_slots[slot][1] != snapshot["slots"][slot][1]
                    for slot in raw_slots)):
@@ -4760,7 +4897,8 @@ def _save_selected_container_items_direct(world, snapshot, updates):
         if slot in updates:
             replacement = updates[slot]
             if replacement is not None:
-
+                # A count-only edit preserves the original raw item NBT, even when
+                # Amulet's translated preview normalizes other tags.
                 preview_original = preview_by_slot.get(slot)
                 if preview_original is not None:
                     expected = copy.deepcopy(preview_original)
@@ -4796,6 +4934,7 @@ def _save_selected_container_items_direct(world, snapshot, updates):
 
 
 def _save_selected_double_container_items_direct(world, snapshot, updates):
+    """Saves both adjacent chest inventories through one verified chunk record."""
     wrapper = world.level_wrapper
     halves = snapshot["double_halves"]
     dimension = snapshot["dimension"]
@@ -4824,7 +4963,7 @@ def _save_selected_double_container_items_direct(world, snapshot, updates):
     if coords[0] != coords[1]:
         raise ValueError("This save path supports only double chests within one chunk.")
     cx, cz = coords[0]
-
+    # Native pairing, slot data, and exact disk bytes are validated below.
     original_raw = snapshot.get("original_raw_block_entities")
     if not isinstance(original_raw, bytes) or not original_raw:
         raise ValueError("The paired chest block-entity record is unavailable.")
@@ -4915,7 +5054,7 @@ def _save_selected_double_container_items_direct(world, snapshot, updates):
                 continue
             item = half_updates[local_slot]
             if item is not None:
-
+                # Only the Count tag changes on raw NBT for count-only edits.
                 preview = preview_by_slot.get(local_slot)
                 if preview is not None:
                     expected = copy.deepcopy(preview)
@@ -4953,6 +5092,7 @@ def _save_selected_double_container_items_direct(world, snapshot, updates):
 
 
 def _selected_cross_chunk_recovery_path(world):
+    """Locates the durable recovery record beside an opened Bedrock Edition world."""
     path = getattr(world.level_wrapper, "path", None)
     if not isinstance(path, (str, os.PathLike)) or not os.path.isdir(path):
         raise ValueError("The Bedrock Edition world folder is unavailable for recovery protection.")
@@ -4960,6 +5100,7 @@ def _selected_cross_chunk_recovery_path(world):
 
 
 def _selected_cross_chunk_commit(world, keys, originals, updated):
+    """Commits verified chunk records with crash-recovery data when batching is absent."""
     db = world.level_wrapper.level_db
     if not updated or not set(updated).issubset(set(originals)) or set(keys) != set(originals):
         raise ValueError("Invalid cross-chunk save records.")
@@ -4992,6 +5133,8 @@ def _selected_cross_chunk_commit(world, keys, originals, updated):
     if len(updated) != 2 or set(updated) != set(originals):
         raise ValueError("A two-chunk save requires exactly two verified chunk records.")
 
+    # The recovery record survives a process crash between two non-atomic puts.
+    # Existing recovery records are preserved and are not silently replayed on a loaded world.
     entries = []
     for coord in sorted(updated):
         original, edited = originals[coord], updated[coord]
@@ -5012,7 +5155,7 @@ def _selected_cross_chunk_commit(world, keys, originals, updated):
             file.flush()
             os.fsync(file.fileno())
     except BaseException:
-
+        # An incomplete journal is retained for inspection as a warning.
         raise
     try:
         for coord in sorted(updated):
@@ -5051,6 +5194,7 @@ def _selected_cross_chunk_commit(world, keys, originals, updated):
 
 
 def _save_selected_double_container_cross_chunk(world, snapshot, updates):
+    """Saves a cross-chunk pair using verified records and recoverable writes."""
     wrapper = world.level_wrapper
     dimension = snapshot["dimension"]
     halves = snapshot["double_halves"]
@@ -5206,6 +5350,7 @@ def _save_selected_double_container_cross_chunk(world, snapshot, updates):
 
 
 def _inspect_selected_container(world, canvas):
+    """Reads one selected Bedrock Edition container without modifying any world data."""
     if world.level_wrapper.platform != "bedrock":
         raise ValueError("Selected container preview currently supports Bedrock Edition worlds only.")
 
@@ -5248,6 +5393,7 @@ def _inspect_selected_container(world, canvas):
     capacity = _SELECTED_MACHINE_CONTAINERS[name][0] if name in _SELECTED_MACHINE_CONTAINERS else 27
     slots = _selected_container_items_by_slot(items, location, capacity)
 
+    # Preserved the original on-disk record for direct-save consistency checks.
     original_raw = None
     if dimension == "minecraft:overworld" and not any(
             key in nbt for key in ("pairx", "pairz", "pairlead", "LootTable", "LootTableSeed")):
@@ -5274,6 +5420,7 @@ def _inspect_selected_container(world, canvas):
 
 
 class ReadOnlyContainerSlot(wx.Panel):
+    """Shows an unchanged container slot when direct editing is unavailable."""
 
     def __init__(self, parent, editor, slot, item, resources):
         super().__init__(parent)
@@ -5309,6 +5456,7 @@ class ReadOnlyContainerSlot(wx.Panel):
 
 
 class SelectedContainerPreview(wx.Frame):
+    """Read-only fallback for containers without a supported direct-save record."""
 
     def __init__(self, parent, snapshot):
         x, y, z = snapshot["location"]
@@ -5391,6 +5539,7 @@ class InventoryEditor(wx.Frame):
         source = self._active_panel_drag_source()
         if source is not None:
             source._on_drag_parent_capture_lost(event)
+        # Handles capture-lost notifications without Skip, as required by wx.
 
     def __init__(self, parent, selected_player, keys, title="Inventory Editor"):
         super().__init__(parent, title=title, size=(820, 640), style=_float_on_parent_style())
@@ -5408,14 +5557,15 @@ class InventoryEditor(wx.Frame):
         self.current_slot = 0
         self._main_inventory_ui = title == "Inventory Editor"
         self._inventory_family_ui = True
-
+        # Retains the main inventory layout flag under its compatibility name.
         self._compact_inventory_ui = self._main_inventory_ui
         self._dpi_scale = _ui_dpi_scale(self)
 
         main_vbox = wx.BoxSizer(wx.VERTICAL)
         self.scroll_panel = wx.ScrolledWindow(self, style=wx.VSCROLL | wx.HSCROLL | wx.CLIP_CHILDREN)
         self.scroll_panel.SetBackgroundColour(wx.Colour(0, 0, 0))
-
+        # Binds the mouse capture handlers once so Windows event bindings
+        # remain stable while a drag is released.
         self._inventory_drag_source = None
         self.scroll_panel.Bind(wx.EVT_MOTION, self._on_inventory_panel_motion)
         self.scroll_panel.Bind(wx.EVT_LEFT_UP, self._on_inventory_panel_left_up)
@@ -5488,6 +5638,7 @@ class InventoryEditor(wx.Frame):
             self.Bind(wx.EVT_DPI_CHANGED, self._on_display_metrics_changed)
 
     def _inventory_editors(self):
+        """Finds the open inventory windows for this player or container."""
         yield self
         for window in wx.GetTopLevelWindows():
             if (window is not self and isinstance(window, InventoryEditor)
@@ -5496,6 +5647,7 @@ class InventoryEditor(wx.Frame):
                 yield window
 
     def _matching_slot_controls(self, key):
+        """Finds controls displaying the same slot of the shared inventory."""
         for editor in self._inventory_editors():
             if editor.inventory is self.inventory and editor.keys == self.keys:
                 control = editor.slot_map.get(key)
@@ -5503,6 +5655,7 @@ class InventoryEditor(wx.Frame):
                     yield control
 
     def _sync_inventory_views(self, changed, counts):
+        """Refreshes changed slots in matching inventory views while retaining unrelated count edits."""
         groups = {}
         for ref, before in counts.items():
             control = ref()
@@ -5510,6 +5663,7 @@ class InventoryEditor(wx.Frame):
                 key, slot = control.Get_slot_map_key()
                 path = (*control.editor.keys, key)
                 groups.setdefault((id(control.editor.inventory), path, slot), []).append((control, before))
+        # Compares each shared slot with its previous contents so unrelated edits stay intact.
         previous_lists = {}
         for (_, path, slot), controls in groups.items():
             if len(controls) < 2:
@@ -5557,6 +5711,7 @@ class InventoryEditor(wx.Frame):
                     control._refresh_item_tooltip()
 
     def _append_transfer_menus(self, menu):
+        """Shows the import and export choices for this inventory window."""
         scope = self._default_transfer_scope()
         for action, handler, menu_id, shortcut in (
                 ("Import", self.on_open, wx.ID_OPEN, "Ctrl+O"),
@@ -5573,20 +5728,46 @@ class InventoryEditor(wx.Frame):
             menu.AppendSubMenu(target, action)
 
     def _default_transfer_scope(self):
+        """Limits the Ender Chest window and its shortcuts to Ender Chest contents."""
         if not self.keys and self.GetTitle() == "Ender Chest":
             return self._ender_chest_scope
         return None
 
     def _transfer_title(self, action, scope=None):
+        """Names the selected item scope or the complete record."""
         if scope:
             return f"{action} {scope[0]}"
         if isinstance(self.selected_player, SelectedContainerStaging):
             return f"{action} Container Inventory"
         return f"{action} Player Inventory and Data"
 
+    def _slot_items(self, key):
+        """Checks a destination without creating data on a canceled or invalid edit."""
+        owner = self._inventory_data_at(self.selected_player, self.keys)
+        if owner is not self.inventory:
+            raise ValueError("This inventory has changed. Reopen it before transferring items.")
+        items = owner.get(key)
+        if items is None and not self.keys and (key in self._storage_slots or key in self._equipment_slots):
+            return ListTag()
+        if not isinstance(items, ListTag) or (items and not isinstance(items[0], CompoundTag)):
+            raise ValueError("The selected inventory has no valid item list.")
+        return items
+
+    def _prepare_slot(self, key, slot, items):
+        """Attaches a missing list only after Undo has recorded its absence."""
+        if key not in self.inventory:
+            self.inventory[key] = items
+        # Armor and offhand use fixed positions. Any extra armor entry stays untouched.
+        if not self.keys and key in self._equipment_slots:
+            while len(items) < self._equipment_slots[key]:
+                items.append(CompoundTag({'Name': StringTag(''), 'Count': ByteTag(0), 'Damage': ShortTag(0)}))
+        return _inventory_item_index(items, slot, self.keys + [key])
+
     def _capture_inventory_undo(self, *paths):
+        """Saves the item lists or full record an edit can change."""
         self._record_focused_count_edit()
         paths = dict.fromkeys(map(tuple, paths))
+        # An outer list already includes the contents of any items stored inside it.
         data = self._inventory_snapshots(
             path for path in paths if not any(path[:length] in paths for length in range(len(path)))
         )
@@ -5599,19 +5780,22 @@ class InventoryEditor(wx.Frame):
         return data, counts
 
     def _inventory_snapshots(self, paths):
+        """Saves the current item data for the parts of the inventory being edited."""
         player = self.selected_player
         snapshots = {}
         for path in paths:
-
+            # A player record can omit an unused inventory list, such as Ender Chest.
             nbt = player[[]].get(path[0]) if len(path) == 1 else self._inventory_data_at(player, path)
             snapshots[path] = self._inventory_snapshot_bytes(nbt) if nbt is not None else None
         return snapshots
 
     @staticmethod
     def _inventory_snapshot_bytes(nbt):
+        """Saves Minecraft item data with its original NBT types and values."""
         return nbt.save_to(compressed=False, little_endian=True, string_encoder=utf8_escape_encoder)
 
     def _record_inventory_undo(self, snapshot):
+        """Records one undo step when an action changed the data or its displayed counts."""
         data, counts = snapshot
         current = self._inventory_snapshots(data)
         changed = {path: before for path, before in data.items() if before != current[path]}
@@ -5623,6 +5807,7 @@ class InventoryEditor(wx.Frame):
             self.selected_player.record_inventory_edit(changed, counts)
 
     def _record_focused_count_edit(self):
+        """Finishes any active count edit before applying or recording another action."""
         focus = wx.Window.FindFocus()
         control = focus.GetParent() if focus else None
         if (isinstance(control, IconButton) and control.count_box is focus
@@ -5630,6 +5815,7 @@ class InventoryEditor(wx.Frame):
             control._record_count_edit()
 
     def _on_inventory_history_key(self, event):
+        """Handles history shortcuts in this inventory window, including its count fields."""
         focus = wx.Window.FindFocus()
         if (focus and wx.GetTopLevelParent(focus) is self
                 and event.GetModifiers() == wx.MOD_CONTROL):
@@ -5643,19 +5829,22 @@ class InventoryEditor(wx.Frame):
         event.Skip()
 
     def on_undo(self, event):
+        """Reverses the last inventory edit in memory."""
         player = self.selected_player
         self._apply_inventory_history(player.inventory_undo, player.inventory_redo)
 
     def on_redo(self, event):
+        """Reapplies the last undone inventory edit in memory."""
         player = self.selected_player
         self._apply_inventory_history(player.inventory_redo, player.inventory_undo)
 
     def _apply_inventory_history(self, history, opposite):
+        """Restores an edit and remembers what it replaced so the other shortcut can reverse it."""
         self._record_focused_count_edit()
         while history:
             data, counts = history[-1]
             current_data = self._inventory_snapshots(data)
-
+            # Restores count text in matching views while the recorded control remains open.
             current_counts = {ref: control.count_box.GetValue() for ref in counts
                               if (control := ref()) and not control.IsBeingDeleted()}
             if data:
@@ -5672,6 +5861,7 @@ class InventoryEditor(wx.Frame):
                 return
 
     def _restore_inventory_snapshot(self, data, replacing_contents=False):
+        """Restores item data and updates the affected slots."""
         player = self.selected_player
         views = [(editor, [(key, slot, control, editor._displayed_slot_item(key, slot))
                            for (key, slot), control in editor.slot_map.items()])
@@ -5693,7 +5883,7 @@ class InventoryEditor(wx.Frame):
             if not isinstance(current, ListTag) or not isinstance(previous, ListTag):
                 restored_lists.append((owner, path[-1], previous))
                 continue
-
+            # Keeps unaffected items attached to their existing editors.
             reused = set()
             fixed_equipment = len(path) == 1 and path[0] in ('Armor', 'Offhand')
             for index, item in enumerate(previous):
@@ -5714,7 +5904,7 @@ class InventoryEditor(wx.Frame):
             else:
                 owner[key] = previous
 
-
+        # Resolves nested views again in case the parent item was restored or removed.
         item_windows = wx.GetTopLevelWindows()
         for editor, previous_slots in views:
             if not editor or editor.IsBeingDeleted():
@@ -5729,7 +5919,7 @@ class InventoryEditor(wx.Frame):
             if (not isinstance(inventory, CompoundTag)
                     or (replacing_contents and editor.keys and editor.inventory is not inventory)
                     or any(not isinstance(inventory.get(key), ListTag)
-                           for key, *_ in previous_slots if editor.keys or key == 'EnderChestInventory')):
+                           for key, *_ in previous_slots if editor.keys or (key == 'EnderChestInventory' and key in inventory))):
                 editor.Close()
                 continue
             editor.inventory = inventory
@@ -5750,6 +5940,7 @@ class InventoryEditor(wx.Frame):
                 editor._refresh_imported_slots(inventory, slots)
 
     def _displayed_slot_item(self, key, slot):
+        """Returns the current NBT item for a displayed slot, if present."""
         items = self.inventory.get(key)
         if isinstance(items, ListTag):
             index = _inventory_item_index(items, slot, (*self.keys, key))
@@ -5758,6 +5949,7 @@ class InventoryEditor(wx.Frame):
         return None
 
     def _fit_inventory_window(self):
+        """Fits the inventory window to its content and the available display area."""
         try:
             self.Layout()
             self.scroll_panel.Layout()
@@ -5781,6 +5973,8 @@ class InventoryEditor(wx.Frame):
                 max_w = int(display.width * 0.88)
                 max_h = int(display.height * 0.84)
 
+            # Reduces padding for the main inventory, Ender Chest and selected
+            # containers at 1440p / 150% scaling.
             if _ui_is_1440p_150(self):
                 if self._main_inventory_ui:
                     pad_w, pad_h = 52, 58
@@ -5801,13 +5995,14 @@ class InventoryEditor(wx.Frame):
             pass
 
     def _on_display_metrics_changed(self, event):
-
+        # Refits the inventory window to keep it within the usable display.
         self._dpi_scale = _ui_dpi_scale(self)
         wx.CallAfter(self._fit_inventory_window)
         if event is not None:
             event.Skip()
 
     def on_open(self, event, scope=None):
+        """Loads items or a complete record into the editor before saving."""
         scope = scope or self._default_transfer_scope()
         title = self._transfer_title("Import", scope)
         with wx.FileDialog(self, title, wildcard="NBT files (*.nbt)|*.nbt",
@@ -5866,6 +6061,7 @@ class InventoryEditor(wx.Frame):
         print(f"Imported inventory into memory: {pathname}")
 
     def _player_contents(self, record, keys, allow_missing=False):
+        """Collects the requested item lists and checks that their slots can be transferred."""
         if not isinstance(record, CompoundTag):
             raise ValueError("The file does not contain player inventory contents.")
         contents = CompoundTag()
@@ -5880,6 +6076,7 @@ class InventoryEditor(wx.Frame):
                 items = ListTag([CompoundTag({
                     'Name': StringTag(''), 'Count': ByteTag(0), 'Damage': ShortTag(0)
                 }) for _ in range(fixed)])
+            # Minecraft Bedrock Edition player data can include an additional Armor record beyond the four displayed slots.
             if key == 'Armor':
                 if len(items) not in (fixed, fixed + 1):
                     raise ValueError(f"The {key} list must contain {fixed} or {fixed + 1} equipment records.")
@@ -5899,9 +6096,11 @@ class InventoryEditor(wx.Frame):
         return contents
 
     def _import_player_contents(self, record, scope, title):
+        """Stages only the selected item lists as one undoable edit."""
         label, keys = scope
         try:
             contents = self._player_contents(record.get(self._contents_file_key, record), keys)
+            # Preserves an additional Armor record when the imported file contains only the four visible slots.
             if 'Armor' in contents:
                 armor = contents['Armor']
                 current_armor = self.selected_player[[]].get('Armor')
@@ -5923,6 +6122,7 @@ class InventoryEditor(wx.Frame):
         self._record_inventory_undo(undo)
 
     def _export_player_contents(self, keys):
+        """Copies the scoped items and applies displayed count edits to the export only."""
         player = self.selected_player
         contents = self._player_contents(player[[]], keys, allow_missing=True)
         staged = PlayersData.Player(contents, player.player_id, player.world)
@@ -5947,7 +6147,7 @@ class InventoryEditor(wx.Frame):
                 slot_path = (*path, slot)
                 if counts.setdefault(slot_path, count) != count:
                     raise ValueError("Open inventory windows have different unsaved counts for the same slot.")
-
+        # Nested counts are applied before a zero count can remove their containing item.
         for slot_path in sorted(counts, key=len, reverse=True):
             path, slot = slot_path[:-1], slot_path[-1]
             items = self._inventory_data_at(staged, path)
@@ -5960,6 +6160,7 @@ class InventoryEditor(wx.Frame):
 
     @staticmethod
     def _inventory_data_at(player, keys):
+        """Resolves inventory paths using their displayed slot positions."""
         inventory = player[[]]
         path = []
         for key in keys:
@@ -5974,6 +6175,7 @@ class InventoryEditor(wx.Frame):
         return inventory
 
     def _import_slot_data(self, player):
+        """Prepares imported slot data before replacing the shared player record."""
         try:
             inventory = self._inventory_data_at(player, self.keys)
         except (KeyError, IndexError, TypeError) as error:
@@ -6003,6 +6205,7 @@ class InventoryEditor(wx.Frame):
         return control, '', 'Empty', 0, None
 
     def _refresh_imported_slots(self, inventory, slots):
+        """Updates existing controls from the imported in-memory inventory."""
         self.inventory = inventory
         self.armor_tags.clear()
         source = self._active_panel_drag_source()
@@ -6027,6 +6230,7 @@ class InventoryEditor(wx.Frame):
         self.scroll_panel.Refresh()
 
     def on_save(self, event, scope=None):
+        """Exports the current inventory data to an NBT file."""
         scope = scope or self._default_transfer_scope()
         title = self._transfer_title("Export", scope)
         filename = title.partition(" ")[2] + ".nbt"
@@ -6036,8 +6240,8 @@ class InventoryEditor(wx.Frame):
                            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as file_dialog:
             if file_dialog.ShowModal() != wx.ID_OK:
                 return
-
             pathname = file_dialog.GetPath()
+
         if not pathname.lower().endswith('.nbt'):
             pathname += '.nbt'
             if os.path.exists(pathname) and wx.MessageBox(
@@ -6052,6 +6256,7 @@ class InventoryEditor(wx.Frame):
                           wx.OK | wx.ICON_ERROR, self)
             return
         print(f"Saving file to: {pathname}")
+
     def on_items_menu(self, event):
         self.icon_resources = IconResources()
         self.icon_resources.toggle_catalog(self, self, None)
@@ -6126,11 +6331,13 @@ class InventoryEditor(wx.Frame):
         wx.MessageBox('\n'.join(lines), 'Add-on Packs', wx.OK | wx.ICON_INFORMATION, self)
 
     def _refresh_slot_display(self, slot, item_id, shown_name):
+        """Refreshes an existing slot bitmap, label and tooltip."""
         bitmap = self.resources.get_scaled_cache.get(item_id)
         slot.icon_bitmap = bitmap
         slot.SetBitmap(bitmap, shown_name)
         if bitmap and bitmap.IsOk():
-            slot.button.SetLabel('')
+            if slot.button.GetLabel():
+                slot.button.SetLabel('')
         else:
             slot.button.SetBitmap(wx.NullBitmap)
             parts = item_id.split('_')
@@ -6141,6 +6348,7 @@ class InventoryEditor(wx.Frame):
         slot.button.Refresh()
 
     def refresh_addon_display(self, previous_names):
+        """Refreshes visible item images and labels without rebuilding inventory controls."""
         for slot in self.slot_map.values():
             item_id = slot.bedrock_id
             if not item_id or slot.slot < 0:
@@ -6175,10 +6383,11 @@ class InventoryEditor(wx.Frame):
         self.current_slot = selected
 
     def update_slot(self, slot_index, bedrock_id, icon, display_name, tagdata):
-        if slot_index in self.slot_map:
+        """Updates an existing button in the grid with new item data."""
+        if slot_index in self.slot_map:  # Ensures the button exists
             button = self.slot_map[slot_index]
 
-            if isinstance(button, IconButton):
+            if isinstance(button, IconButton):  # Ensures it's an IconButton
                 button.SetBitmap(icon, display_name)
                 button.SetLabelText(bedrock_id)
                 button.SetValue(1)
@@ -6200,11 +6409,13 @@ class InventoryEditor(wx.Frame):
                 if value == target_value:
                     return key
         for x in self.slot_map.values():
-
             key, slot = x.Get_slot_map_key()
             current_keys = self.keys + [key]
+            # Missing player lists stay absent until an item is actually placed in them.
+            if not self.keys and key not in self.selected_player[[]]:
+                continue
             current = self.selected_player[current_keys]
-
+            # Root Armor / Offhand arrays use positions; other lists use Slot tags.
             if x.button.GetName() == 'Empty' or x.GetValue().py_int == 0:
                 _inventory_clear_slot(current, slot, current_keys)
                 x.delete_slot()
@@ -6213,6 +6424,7 @@ class InventoryEditor(wx.Frame):
             if item_index is None:
                 continue
 
+            # Matches banner colour identifiers when updating the inventory.
             colors = [key.lower() for key in list(custom_color_dict.keys())[1:]]
             item_name = current[item_index].get('Name', StringTag('')).py_str
             if item_name.startswith('minecraft:') and 'banner' in item_name:
@@ -6228,7 +6440,6 @@ class InventoryEditor(wx.Frame):
             self._sync_inventory_views({path: before for path, before in data.items()
                                         if before != current[path]}, counts)
         self.selected_player.save_player()
-
         self.selected_player.clear_inventory_history()
 
     def preview_selected_container(self, event):
@@ -6254,6 +6465,7 @@ class InventoryEditor(wx.Frame):
         self._ender_chest_editor.Raise()
 
     def _item_display_info(self, display_name, item):
+        """Formats item details from the current NBT without modifying the item."""
         if not isinstance(item, CompoundTag):
             return display_name or "Empty"
         item_name = getattr(item.get('Name'), 'py_str', '')
@@ -6266,6 +6478,7 @@ class InventoryEditor(wx.Frame):
         if not isinstance(tag, CompoundTag):
             tag = CompoundTag({})
 
+        # Removes Minecraft formatting codes from plain native tooltip text only.
         def plain_text(value):
             return re.sub(r'\u00a7[0-9a-ux]', '', getattr(value, 'py_str', ''), flags=re.IGNORECASE)
 
@@ -6307,6 +6520,7 @@ class InventoryEditor(wx.Frame):
         if tag.get('minecraft:keep_on_death', False):
             lines.append("Keeps after death")
 
+        # Retains contained-item summaries with their own counts and atlas names.
         for key in ('storage_item_component_content', 'Items'):
             contents = tag.get(key)
             if not isinstance(contents, ListTag):
@@ -6327,6 +6541,7 @@ class InventoryEditor(wx.Frame):
         return "\n".join(lines)
 
     def populate_grid(self):
+        """Creates inventory controls for the current player or container view."""
         self.grid_sizer.Clear(delete_windows=False)
 
         armor_buttons = []
@@ -6354,10 +6569,13 @@ class InventoryEditor(wx.Frame):
                     else:
                         save_size = (80, 80)
                     save_bmp = wx.ArtProvider.GetBitmap(wx.ART_FILE_SAVE, wx.ART_TOOLBAR, save_size)
-
+                    # Resizes stock Save artwork that Windows may return smaller
+                    # than the requested size.
                     try:
                         if save_bmp and save_bmp.IsOk():
-
+                            # Converts the artwork to an image before resizing so
+                            # the bitmap uses the requested pixel dimensions instead
+                            # of inheriting the stock artwork's scale information.
                             img = save_bmp.ConvertToImage()
                             if img.IsOk():
                                 if (img.GetWidth(), img.GetHeight()) != save_size:
@@ -6398,7 +6616,8 @@ class InventoryEditor(wx.Frame):
                     divider_line = wx.StaticLine(self.scroll_panel, style=wx.LI_HORIZONTAL)
                     target_sizer.Add(divider_line, 0, wx.TOP, _ui_metric(self, 4, 6))
         if "Inventory Editor" in self.GetTitle():
-
+            # Groups labeled equipment, editor tools, inventory, and hotbar in separate sizers.
+            # A shared grid gives the divider an unwanted full-slot row height.
             self.grid_sizer = wx.BoxSizer(wx.VERTICAL)
             grid_gap = _ui_metric(self, 4, 10)
             top_grid = wx.BoxSizer(wx.HORIZONTAL)
@@ -6419,6 +6638,7 @@ class InventoryEditor(wx.Frame):
             inventory_grid = wx.GridSizer(3, 9, grid_gap, grid_gap)
             hotbar_grid = wx.GridSizer(1, 9, grid_gap, grid_gap)
 
+            # Matches the fixed Armor list positions to their empty-slot artwork.
             armor_placeholder_icons = [
                 'empty_armor_slot_helmet',
                 'empty_armor_slot_chestplate',
@@ -6427,7 +6647,7 @@ class InventoryEditor(wx.Frame):
             ]
 
             for i in range(4):
-                item = self.inventory.get('Armor', [None] * 4)[i]
+                item = self._displayed_slot_item('Armor', i)
                 item_name = ((item["Name"].py_str[10:] if item["Name"].py_str.startswith("minecraft:") else item["Name"].py_str) if item and "Name" in item else '')
                 display_name = self.resources.get(item_name, {}).get("display_name", "Empty")
                 display_name = self._item_display_info(display_name, item)
@@ -6449,6 +6669,7 @@ class InventoryEditor(wx.Frame):
             display_name = self._item_display_info(display_name, offhand_item)
             count = offhand_item.get("Count", 1) if offhand_item else 0
             icon_bitmap = self.resources.get_scaled_cache.get(item_name)
+            # The shield silhouette identifies Offhand, regardless of which item occupies it.
             offhand_button = IconButton(self.scroll_panel, item_name, display_name, count, icon_bitmap, 0, self, empty_slot_icon_id='empty_armor_slot_shield')
             offhand_button.SetBackgroundColour((0, 255, 0))
             offhand_grid.Add(offhand_button, 0, wx.CENTRE | wx.ALL, _ui_metric(self, 2, 4))
@@ -6517,7 +6738,7 @@ class InventoryEditor(wx.Frame):
                     "middle": 9,
                 },
                 "Bundle": {
-                    "grid": (0, 16),
+                    "grid": (0, 16),  # 0 rows = auto, 16 columns
                     "key": "storage_item_component_content",
                     "order": list(range(64)),
                     "middle": 16,
@@ -6529,7 +6750,7 @@ class InventoryEditor(wx.Frame):
                     "middle": 9,
                 },
                 "Shulker Box": {
-
+                    # no explicit size = leave window default
                     "grid": (4, 9),
                     "key": "Items",
                     "order": list(range(27)),
@@ -6563,14 +6784,14 @@ class InventoryEditor(wx.Frame):
                     "grid": (4, 3), "key": "Items", "order": list(range(9)), "middle": 3,
                 },
                 "Chest": {
-
+                    # A single chest has 27 slots, arranged 3 rows x 9 columns
                     "grid": (4, 9),
                     "key": "Items",
                     "order": list(range(27)),
                     "middle": 9,
                 },
                 "Barrel": {
-
+                    # Barrel also has 27 slots, 3 rows x 9 columns
                     "grid": (4, 9),
                     "key": "Items",
                     "order": list(range(27)),
@@ -6581,23 +6802,25 @@ class InventoryEditor(wx.Frame):
 
             for keyword, cfg in CONTAINER_CONFIG.items():
                 if keyword in title:
-
+                    # Content and display-aware fitting determine the frame size.
                     rows, cols = cfg["grid"]
                     container_gap = _ui_metric(self, 4, 10)
-
+                    # Uses the same stretching grid as the Ender Chest editor.
                     self.grid_sizer = wx.GridSizer(rows, cols, container_gap, container_gap)
 
+                    # Selects the NBT key and slot order.
                     key = cfg["key"]
                     range_order = cfg["order"]
 
+                    # Builds the existing top-row control layout.
                     middle_slots(cfg["middle"], main=False)
                     break
             else:
-
+                # Reports an unsupported container layout.
                 raise ValueError(f"Unknown container type in title: {title}")
 
             for slot in range_order:
-                item = next((i for i in self.inventory[key] if i.get("Slot").py_int == slot), None)
+                item = self._displayed_slot_item(key, slot)
 
                 item_name = processes_item_iter_next(item)
                 display_name = self.resources.get(item_name, {}).get("display_name", "Empty")
@@ -6632,6 +6855,7 @@ class InventoryEditor(wx.Frame):
         self.Layout()
 
 class SelectedContainerStaging(PlayersData.Player):
+    """Adapts a selected block entity to the normal Inventory Editor's NBT paths."""
 
     def __init__(self, snapshot, world):
         original_items = snapshot.get("inventory_nbt", snapshot["original_nbt"]).compound.get("Items", ListTag([]))
@@ -6640,6 +6864,7 @@ class SelectedContainerStaging(PlayersData.Player):
         self.slot_count = snapshot.get("slot_count", 27)
 
     def items_by_slot(self, items):
+        """Validates item entries against the selected container capacity."""
         if not isinstance(items, ListTag):
             raise ValueError("The container inventory is missing a valid Items list.")
         by_slot = {}
@@ -6658,14 +6883,17 @@ class SelectedContainerStaging(PlayersData.Player):
         return by_slot
 
     def save_player(self):
-
+        # Item tools reuse this hook. Only the container editor's Save button
+        # commits to the world, never the normal player's LevelDB record.
         return None
 
 
 class SelectedContainerInventoryEditor(InventoryEditor):
+    """Uses normal inventory controls with a selected block-entity save target."""
 
     @staticmethod
     def _container_target(snapshot):
+        """Identifies the physical container independently of the selected chest half."""
         locations = (tuple(sorted(half["location"] for half in snapshot["double_halves"]))
                      if snapshot.get("is_double") else (snapshot["location"],))
         return snapshot["dimension"], locations
@@ -6673,6 +6901,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
     def __init__(self, parent, snapshot):
         self.container_snapshot = snapshot
         self.container_world = parent.parent.world
+        # Windows showing the same container share pending edits and save information.
         target = self._container_target(snapshot)
         for editor in wx.GetTopLevelWindows():
             if (isinstance(editor, SelectedContainerInventoryEditor)
@@ -6694,8 +6923,10 @@ class SelectedContainerInventoryEditor(InventoryEditor):
         title = f"Selected {name} / {kind} / ({x}, {y}, {z})"
         self._container_title = title
         super().__init__(parent, self._container_staging, [], title=title)
+        # The regular inventory window supplies the controls and sizing.
 
     def on_clear_all(self, event):
+        """Clears staged container slots using the normal inventory slot controls."""
         undo = self._capture_inventory_undo(['Items'])
         self._container_staging.player_data["Items"] = ListTag([])
         for slot in range(self.container_snapshot.get("slot_count", 27)):
@@ -6706,6 +6937,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
         self.Refresh()
 
     def _pending_container_slots(self):
+        """Collects regular IconButton changes without discarding unedited item NBT."""
         staged = self._container_staging.player_data.get("Items")
         by_slot = self._container_staging.items_by_slot(staged)
         original = {}
@@ -6730,7 +6962,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
                     raise ValueError(f"Slot {slot} requires a count from 1 to 64.")
                 current = by_slot.get(slot)
                 if current is None:
-
+                    # The native menu may update a bitmap before inserting NBT.
                     if not isinstance(visual_name, str) or not visual_name:
                         raise ValueError(f"Slot {slot} has no item data.")
                     item_id = visual_name if ":" in visual_name else "minecraft:" + visual_name
@@ -6744,6 +6976,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
         return updates
 
     def save_button(self, event):
+        """Uses the Inventory Editor's Save control for a direct container write."""
         self._record_focused_count_edit()
         try:
             updates = self._pending_container_slots()
@@ -6756,9 +6989,9 @@ class SelectedContainerInventoryEditor(InventoryEditor):
                 and len({slot // 27 for slot in updates}) == 2
                 and not callable(getattr(self.container_world.level_wrapper.level_db,
                                          "put_batch", None))):
-            message = ("This save will update two different chunks using separate LevelDB writes. "
-                       "A recovery record will be created first, but this is not atomic. "
-                       "Continue only if this world has an independent backup?")
+            message = ("The two halves of this chest are in different chunks and will be saved separately. "
+                       "A recovery record will be created first. If the save fails, only one half may be updated. "
+                       "Continue only if you have a separate backup of this world. Save both halves?")
             if wx.MessageBox(message, "Cross-Chunk Save Warning",
                              wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
                 return
@@ -6782,6 +7015,7 @@ class SelectedContainerInventoryEditor(InventoryEditor):
                 f"{type(error).__name__}: {error}. Reopen the world before another save.",
                 "Container Refresh Error", wx.OK | wx.ICON_ERROR, self)
             return
+        # Keeps items linked to their open nested container windows after saving.
         data, counts = self._capture_inventory_undo(['Items'])
         staged = self._container_staging.items_by_slot(self._container_staging.player_data["Items"])
         items = []
@@ -6802,7 +7036,8 @@ class SelectedContainerInventoryEditor(InventoryEditor):
             outcome = _selected_container_sync_amulet_cache(
                 self.container_world, self.container_snapshot)
         except Exception as error:
-
+            # The direct LevelDB write is complete. A cache failure does not
+            # change the verified primary save result.
             print(f"Selected container Amulet sync skipped after direct save: "
                   f"{type(error).__name__}: {error}")
             self.SetTitle(f"{self._container_title} / Saved {count} slot(s) / Amulet sync unavailable")
@@ -6831,7 +7066,9 @@ class IconListCtrl(wx.Frame):
         self.font = wx.Font(_ui_metric(self, 11, 12), wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
         self.item_font = wx.Font(_ui_metric(self, 10, 11), wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
         self.SetFont(self.font)
-
+        # Matches the ImageList cell size to each inserted bitmap's logical size.
+        # Scales Catalog icons separately from their cells to balance the
+        # artwork with item names as display scaling increases.
         self.icon_size = _ui_metric_three(self, 68, 76, 104)
         self.panel = wx.Panel(self)
         self.list_ctrl = wx.ListCtrl(self.panel, style=wx.LC_ICON)
@@ -6844,9 +7081,10 @@ class IconListCtrl(wx.Frame):
         self._catalog_cached_images = cached
         self.image_list = cached[0] if cached is not None else wx.ImageList(self.icon_size, self.icon_size)
         self.list_ctrl.SetImageList(self.image_list, wx.IMAGE_LIST_NORMAL)
-
+        # Keeps Catalog label cells consistent as display scaling increases.
         self._set_catalog_icon_spacing(
-
+            # Uses narrower cells at 100% scaling and more room for labels
+            # at 150% and 225%, keeping the five-column layout.
             _ui_metric_three(self, 178, 205, 260),
             _ui_metric_three(self, 142, 150, 185),
         )
@@ -6854,6 +7092,8 @@ class IconListCtrl(wx.Frame):
         self.list_ctrl.SetForegroundColour((0, 255, 0))
         self.list_ctrl.SetBackgroundColour((0, 0, 0))
 
+        # Tracks Catalog dragging by active state, not by attribute existence.
+        # drag_image may exist with a None value even when there is no drag.
         self.drag_image = None
         self.dragged_index = None
         self.dragged_id = None
@@ -6868,7 +7108,8 @@ class IconListCtrl(wx.Frame):
 
         panel_sizer = wx.BoxSizer(wx.VERTICAL)
         panel_horz = wx.BoxSizer(wx.HORIZONTAL)
-
+        # Preserves a native-height Filter button and scales the search field
+        # horizontally to retain usable proportions at higher display scaling.
         self.button = wx.Button(self.panel, label="Filter")
         self.filterstring = wx.TextCtrl(self.panel, style=wx.TE_PROCESS_ENTER)
         self.button.SetFont(self.font)
@@ -6930,7 +7171,9 @@ class IconListCtrl(wx.Frame):
             event.Skip()
 
     def _size_catalog_filter_controls(self, button_width, search_width):
-
+        """Matches Filter / search heights using their font-aware native best size."""
+        # Best-size values depend on font and platform. Recomputing after the
+        # Catalog font is applied aligns both controls at the larger native height.
         for control in (self.button, self.filterstring):
             try:
                 control.InvalidateBestSize()
@@ -6948,6 +7191,7 @@ class IconListCtrl(wx.Frame):
         self.filterstring.SetInitialSize(wx.Size(int(search_width), native_height))
 
     def _set_catalog_icon_spacing(self, width, height):
+        """Gives native icon-view labels enough room to avoid unnecessary ellipsis."""
         try:
             set_spacing = getattr(self.list_ctrl, 'SetItemSpacing', None)
             if callable(set_spacing):
@@ -6956,6 +7200,8 @@ class IconListCtrl(wx.Frame):
         except Exception:
             pass
 
+        # Uses the native Windows list-view spacing message when wx.ListCtrl
+        # does not provide a usable icon-spacing method.
         if sys.platform.startswith('win'):
             try:
                 hwnd = int(self.list_ctrl.GetHandle())
@@ -6971,6 +7217,7 @@ class IconListCtrl(wx.Frame):
             drag_image.Move(event.GetPosition())
 
     def begin_equipment_change(self, target, family, choices):
+        """Filters the Catalog to the selected equipment's replacement family."""
         self._end_catalog_drag(cancel=True)
         if self.equipment_target is None:
             self._equipment_previous_view = (
@@ -6985,6 +7232,7 @@ class IconListCtrl(wx.Frame):
         self.show_filtered_items()
 
     def end_equipment_change(self):
+        """Restores the regular Catalog after an equipment selection or cancellation."""
         if self.equipment_target is None:
             return
         self.equipment_target = None
@@ -7034,6 +7282,7 @@ class IconListCtrl(wx.Frame):
             raise
 
     def _end_catalog_drag(self, cancel=False, expected_image=None):
+        """Handles Catalog preview cleanup and native mouse capture release."""
         drag_image = self.drag_image
         if expected_image is not None and drag_image is not expected_image:
             return
@@ -7087,7 +7336,7 @@ class IconListCtrl(wx.Frame):
     def on_close(self, event):
         self._end_catalog_drag(cancel=True)
         self.end_equipment_change()
-
+        # Keeps the Catalog reusable while its owning InventoryEditor remains alive.
         try:
             self.HideWithEffect(effect=wx.SHOW_EFFECT_BLEND)
         except Exception:
@@ -7130,6 +7379,7 @@ class IconListCtrl(wx.Frame):
         self.custom_item_ids.clear()
         self.list_ctrl.DeleteAllItems()
         if self.image_list.GetImageCount():
+            # Preserves image lists still referenced by other Catalog windows.
             self.image_list = wx.ImageList(self.icon_size, self.icon_size)
             self.list_ctrl.SetImageList(self.image_list, wx.IMAGE_LIST_NORMAL)
         else:
@@ -7174,12 +7424,14 @@ class IconListCtrl(wx.Frame):
             except Exception:
                 pass
 
+            # Recovers a failed batch without shifting any item image indices.
             for index in range(self.image_list.GetImageCount() - 1, first_expected - 1, -1):
                 if not self.image_list.Remove(index):
                     raise RuntimeError('Catalog image-list rollback failed')
             if self.image_list.GetImageCount() != first_expected:
                 raise RuntimeError('Catalog image-list count changed unexpectedly')
 
+            # Inserts item icons individually if batch insertion fails.
             for _, _, image in icon_batch:
                 bitmap = image.ConvertToBitmap()
                 if not bitmap or not bitmap.IsOk():
@@ -7202,6 +7454,7 @@ class IconListCtrl(wx.Frame):
             if (isinstance(position, dict) and bedrock_id not in overridden_ids
                     and bedrock_id not in highres_icons
                     and source is not None and source.IsOk()):
+                # Shares only unchanged legacy artwork, never overridden sources.
                 shared_position = (position['x'], position['y'])
                 previous_index = image_indices_by_position.get(shared_position)
                 if previous_index is not None:
@@ -7210,6 +7463,7 @@ class IconListCtrl(wx.Frame):
                     continue
 
             img = None
+            # Uses a high-resolution source when available, with legacy fallback.
             try:
                 if source is not None and source.IsOk():
                     quality = (
@@ -7232,6 +7486,7 @@ class IconListCtrl(wx.Frame):
                     img = None
 
             if img is not None and img.IsOk():
+                # Reserves the final index before inserting a pending batch.
                 icon_index = self.image_list.GetImageCount() + len(icon_batch)
                 self.all_items.append((bedrock_id, display_name, icon_index))
                 if shared_position is not None:
@@ -7308,7 +7563,7 @@ class TAGEditor(wx.Frame):
         super().__init__(parent, title=title, size=(600, 500), style=_float_on_parent_style())
         self._self = _self
         title = _self.Parent.Parent.GetTitle()
-
+        # Resolves and validates the slot number.
         key, slot = _self.Get_slot_map_key()
         keys = _self.editor.keys + [key]
         current_nbt = _self.editor.selected_player[keys]
@@ -7370,13 +7625,14 @@ class TAGEditor(wx.Frame):
         editor = self._self.editor
         undo = editor._capture_inventory_undo(keys)
         current_nbt[slot] = nbt
-
         editor._record_inventory_undo(undo)
 
         self._self.editor.selected_player.save_player()
         self._self.SetTagData(nbt)
         self._self.Refresh()
 
+
+# Constants
 
 IMAGE_COUNT = 44
 ORIGINAL_WIDTH = 880 // IMAGE_COUNT
@@ -7387,22 +7643,22 @@ PREVIEW_WIDTH = 100
 PREVIEW_HEIGHT = 200
 
 MC_COLORS = [
-    (249, 255, 254),
-    (249, 128, 29),
-    (199, 78, 189),
-    (58, 179, 218),
-    (254, 216, 61),
-    (128, 199, 31),
-    (243, 139, 170),
-    (71, 79, 82),
-    (157, 157, 151),
-    (22, 156, 156),
-    (137, 50, 184),
-    (60, 68, 170),
-    (131, 84, 50),
-    (94, 124, 22),
-    (176, 46, 38),
-    (29, 29, 33)
+    (249, 255, 254),  # White
+    (249, 128, 29),  # Orange
+    (199, 78, 189),  # Magenta
+    (58, 179, 218),  # Light Blue
+    (254, 216, 61),  # Yellow
+    (128, 199, 31),  # Lime
+    (243, 139, 170),  # Pink
+    (71, 79, 82),  # Gray
+    (157, 157, 151),  # Light Gray
+    (22, 156, 156),  # Cyan
+    (137, 50, 184),  # Purple
+    (60, 68, 170),  # Blue
+    (131, 84, 50),  # Brown
+    (94, 124, 22),  # Green
+    (176, 46, 38),  # Red
+    (29, 29, 33)  # Black
 ]
 COLOR_NAMES = [
     "White", "Orange", "Magenta", "Light Blue",
@@ -7469,14 +7725,16 @@ class BannerSelector(wx.Frame):
         self.nbt_data = None
         self.damage_color = None
         self.selected_pattern_button = None
-
+        # Main sizer
         self.layered_selection = []
 
         self.main_sizer = wx.BoxSizer(wx.HORIZONTAL)
 
+        # Left panel for patterns and colors
         self.left_panel = wx.Panel(self.panel)
         self.left_sizer = wx.BoxSizer(wx.VERTICAL)
 
+        # Pattern selection
         self.pattern_panel = wx.ScrolledWindow(self.left_panel, size=self.FromDIP(wx.Size(345, 395)))
         self.pattern_panel.SetScrollRate(self.FromDIP(10), self.FromDIP(10))
         self.pattern_sizer = wx.FlexGridSizer(rows=0, cols=7, vgap=self.FromDIP(7), hgap=self.FromDIP(7))
@@ -7487,6 +7745,7 @@ class BannerSelector(wx.Frame):
         self.pattern_panel.SetSizer(pattern_wrapper)
         self.left_sizer.Add(self.pattern_panel, 1, wx.EXPAND | wx.ALL, self.FromDIP(7))
 
+        # Color selection
         self.color_panel = wx.Panel(self.left_panel)
         self.color_sizer = wx.GridSizer(rows=2, cols=8, vgap=2, hgap=2)
         self.color_buttons = []
@@ -7503,24 +7762,30 @@ class BannerSelector(wx.Frame):
         self.left_panel.SetSizer(self.left_sizer)
         self.main_sizer.Add(self.left_panel, 0, wx.EXPAND)
 
+        # Right panel for preview and NBT
         self.right_panel = wx.Panel(self.panel)
         self.right_sizer = wx.BoxSizer(wx.VERTICAL)
         self.right_sizer.AddStretchSpacer(1)
 
+        # Preview
         self.preview_size = self.FromDIP(wx.Size(PREVIEW_WIDTH, PREVIEW_HEIGHT))
         self.preview_bitmap = wx.StaticBitmap(self.right_panel, size=self.preview_size)
         self.right_sizer.Add(self.preview_bitmap, 0, wx.ALIGN_CENTER | wx.ALL, self.FromDIP(7))
 
+        # Base color selection label
         self.base_color_label = wx.StaticText(self.right_panel, label="Base Color:")
         self.right_sizer.Add(self.base_color_label, 0, wx.ALL, 5)
 
+        # Base color preview
         self.base_color_preview = wx.Panel(self.right_panel, size=self.FromDIP(wx.Size(42, 42)))
         self.base_color_preview.SetBackgroundColour(wx.Colour(*MC_COLORS[0]))
         self.right_sizer.Add(self.base_color_preview, 0, wx.ALL, 5)
 
+        # NBT output
         self.nbt_output = wx.TextCtrl(self.right_panel, style=wx.TE_MULTILINE | wx.TE_READONLY, size=self.FromDIP(wx.Size(245, 105)))
         self.right_sizer.Add(self.nbt_output, 0, wx.EXPAND | wx.ALL, 5)
 
+        # Buttons
         button_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.build_button = wx.Button(self.right_panel, label="Save")
         self.clear_button = wx.Button(self.right_panel, label="Clear Layers")
@@ -7542,9 +7807,10 @@ class BannerSelector(wx.Frame):
 
         self.panel.SetSizer(self.main_sizer)
 
+        # Initializes the pattern controls
         self.selected_pattern_index = None
         self.layered_selection = []
-        self.base_color_index = 0
+        self.base_color_index = 0  # Defaults to White.
         self.load_images()
         self.display_patterns()
         self.status_bar = self.CreateStatusBar(2)
@@ -7565,7 +7831,7 @@ class BannerSelector(wx.Frame):
 
     def on_undo_pattern(self, event):
         if self.layered_selection:
-
+            # Removes the most recently added pattern
             self.layered_selection.pop()
             self.update_preview()
             self.SetStatusText("Last pattern removed", 0)
@@ -7581,23 +7847,28 @@ class BannerSelector(wx.Frame):
         self.pattern_images = []
 
         for i in range(IMAGE_COUNT):
-
+            # Loads and resizes the image
             img = base.crop((i * ORIGINAL_WIDTH, 0, (i + 1) * ORIGINAL_WIDTH, ORIGINAL_HEIGHT))
             img = img.resize((PATTERN_WIDTH, PATTERN_HEIGHT), Image.NEAREST)
 
+            # Pattern symbols retain their source transparency.
             img = img.convert("RGBA")
             data = numpy.array(img)
 
+            # Visible pattern pixels use white.
             mask = data[:, :, 3] > 0
-            data[mask, 0] = 255
-            data[mask, 1] = 255
-            data[mask, 2] = 255
+            data[mask, 0] = 255  # R
+            data[mask, 1] = 255  # G
+            data[mask, 2] = 255  # B
+
+            # Alpha channel remains unchanged
 
             black_img = Image.fromarray(data)
             self.base_images.append(black_img)
             self.pattern_images.append(black_img)
 
     def display_patterns(self):
+        """Shows banner patterns in order on a dark blue selection panel."""
         self.pattern_panel.SetBackgroundColour(wx.Colour(29, 48, 73))
 
         self.pattern_selection_bitmaps = {}
@@ -7608,17 +7879,19 @@ class BannerSelector(wx.Frame):
                 bitmaps.append(wx.Bitmap.FromBufferRGBA(*scaled.size, scaled.tobytes()))
             return wx.BitmapBundle.FromBitmaps(bitmaps)
 
+        # Skips the two base layers when building the list of pattern buttons.
         for pattern_idx in (PATTERN_KEY_TO_NAME.keys()):
             if pattern_idx < 2:
                 continue
 
             img = self.pattern_images[pattern_idx]
             rgba_img = img.convert('RGBA')
-            data = numpy.array(rgba_img)
 
+            # Transparent pattern areas use a dark tile background.
             background = Image.new('RGBA', img.size, (19, 33, 52, 255))
             composite = Image.alpha_composite(background, rgba_img)
 
+            # Bundled pattern bitmaps provide suitable sizes for different display scales.
             bmp = make_pattern_bundle(composite)
             selected_pixels = numpy.array(composite)
             selected_pixels[:2, :, :] = (57, 255, 20, 255)
@@ -7628,6 +7901,7 @@ class BannerSelector(wx.Frame):
             selected_bmp = make_pattern_bundle(Image.fromarray(selected_pixels))
             self.pattern_selection_bitmaps[pattern_idx] = (bmp, selected_bmp)
 
+            # Creates a button with a tooltip showing the pattern name
             btn = wx.BitmapButton(
                 self.pattern_panel,
                 id=pattern_idx,
@@ -7644,12 +7918,13 @@ class BannerSelector(wx.Frame):
         self.pattern_panel.Refresh()
 
     def on_select_pattern(self, event):
-
+        # Clears the previous pattern selection.
         if self.selected_pattern_button:
             self.selected_pattern_button.SetBackgroundColour(wx.Colour(0, 0, 0))
             self.selected_pattern_button.SetBitmap(self.pattern_selection_bitmaps[self.selected_pattern_index][0])
             self.selected_pattern_button.Refresh()
 
+        # Sets the new selection
         self.selected_pattern_index = event.GetId()
         self.selected_pattern_button = event.GetEventObject()
         self.selected_pattern_button.SetBackgroundColour(wx.Colour(57, 255, 20))
@@ -7658,14 +7933,15 @@ class BannerSelector(wx.Frame):
 
     def on_color_select(self, color_index):
         if self.selected_pattern_index is None:
-
+            # Sets the base color
             self.base_color_index = color_index
             self.base_color_preview.SetBackgroundColour(wx.Colour(*MC_COLORS[color_index]))
             self.base_color_preview.Refresh()
         else:
-
+            # Adds a pattern layer
             self.layered_selection.append((self.selected_pattern_index, color_index))
 
+            # Resets the selection after the color is chosen
             if self.selected_pattern_button:
                 self.selected_pattern_button.SetBackgroundColour(wx.Colour(0, 0, 0))
                 self.selected_pattern_button.SetBitmap(self.pattern_selection_bitmaps[self.selected_pattern_index][0])
@@ -7676,27 +7952,33 @@ class BannerSelector(wx.Frame):
         self.update_preview()
 
     def apply_color_filter(self, img, color):
+        """Applies color while preserving transparency."""
         img = img.convert('RGBA')
         data = numpy.array(img)
 
+        # Modifies only non-transparent pixels.
         mask = data[:, :, 3] > 0
-        data[mask, :3] = color
+        data[mask, :3] = color  # Sets RGB for non-transparent pixels
+        # Preserves the existing alpha channel.
 
         return Image.fromarray(data)
 
     def update_preview(self):
-
+        # Creates blank canvas
         preview = Image.new("RGBA", (PREVIEW_WIDTH, PREVIEW_HEIGHT), (0, 0, 0, 0))
 
+        # Applies base color to a solid rectangle (no pattern)
         base_color = MC_COLORS[self.base_color_index]
         base_layer = Image.new("RGBA", (PREVIEW_WIDTH, PREVIEW_HEIGHT), (*base_color, 255))
         preview = Image.alpha_composite(preview, base_layer)
 
+        # Applies each pattern layer
         for pattern_idx, color_idx in self.layered_selection:
             pattern_img = self.pattern_images[pattern_idx].resize((PREVIEW_WIDTH, PREVIEW_HEIGHT))
             colored_pattern = self.apply_color_filter(pattern_img, MC_COLORS[color_idx])
             preview = Image.alpha_composite(preview, colored_pattern)
 
+        # Converts to wx bitmap and displays it
         wx_img = wx.Bitmap.FromBufferRGBA(*preview.size, preview.tobytes())
         self.preview_bitmap.SetBitmap(wx_img)
         self.nbt_output.SetValue(self.generate_bedrock_nbt())
@@ -7714,6 +7996,7 @@ class BannerSelector(wx.Frame):
         self.SetStatusText(f"Total: {len(self.layered_selection)} layers", 1)
 
     def generate_bedrock_nbt(self):
+        """Generates Bedrock Edition banner NBT using the selected pattern codes and colors."""
         base_color = COLOR_NAMES[self.base_color_index].lower().replace(" ", "_")
 
         patterns = ListTag([])
@@ -7728,7 +8011,7 @@ class BannerSelector(wx.Frame):
         self.damage_color = ShortTag(self.base_color_index)
         self.nbt_data = CompoundTag({
             "Patterns": patterns,
-            "Type": IntTag(0),
+            "Type": IntTag(0),  # Default banner type
         })
 
         return self.nbt_data.to_snbt(2)
@@ -7750,12 +8033,11 @@ class BannerSelector(wx.Frame):
             current_nbt['Damage'] = self.damage_color
             current_nbt['tag']['Patterns'] = self.nbt_data['Patterns']
             current_nbt['tag']['Type'] = self.nbt_data['Type']
-
         _self.editor._record_inventory_undo(undo)
 
     def on_clear_layers(self, event):
         self.layered_selection = []
-
+        # Clears any pattern selection
         if self.selected_pattern_button:
             self.selected_pattern_button.SetBackgroundColour(wx.Colour(0, 0, 0))
             self.selected_pattern_button.SetBitmap(self.pattern_selection_bitmaps[self.selected_pattern_index][0])
@@ -7786,7 +8068,7 @@ STYLE_CODES = {
     "Underline": ("§n", lambda fmt: fmt.SetFontUnderlined(True)),
     "Strikethrough": ("§m", lambda fmt: fmt.SetTextEffectFlags(wx.TEXT_ATTR_EFFECT_STRIKETHROUGH) or
                                       fmt.SetTextEffects(wx.TEXT_ATTR_EFFECT_STRIKETHROUGH)),
-    "Obfuscated": ("§k", None),
+    "Obfuscated": ("§k", None),  # Handled separately
 }
 
 class BedrockNameTagAndLoreEditor(wx.Frame):
@@ -7796,8 +8078,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
         main_sizer = wx.BoxSizer(wx.VERTICAL)
 
         self._self = _self
-        title = _self.Parent.Parent.GetTitle()
-
+        # Resolves and validates the slot number.
         key, slot = _self.Get_slot_map_key()
         keys = _self.editor.keys + [key]
 
@@ -7815,13 +8096,14 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
             self.lore = lore.py_data
         if name:
             self.name = name.py_str
-
+        # Item Name
         main_sizer.Add(wx.StaticText(panel, label="Item Name:"), 0, wx.ALL, 5)
         self.name_input = rt.RichTextCtrl(panel, style=wx.VSCROLL | wx.HSCROLL | wx.TE_MULTILINE | wx.NO_BORDER,
                                           size=(-1, self.FromDIP(40)))
         self.name_input.SetFont(wx.Font(12, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL))
         main_sizer.Add(self.name_input, 0, wx.EXPAND | wx.ALL, 5)
 
+        # Lore Editor
         main_sizer.Add(wx.StaticText(panel, label="Lore Editor:"), 0, wx.ALL, 5)
         self.lore_input = rt.RichTextCtrl(panel, style=wx.VSCROLL | wx.HSCROLL | wx.TE_MULTILINE | wx.NO_BORDER,
                                           size=(-1, self.FromDIP(95)))
@@ -7850,10 +8132,12 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
             style_grid.Add(cb, 0, wx.EXPAND)
         main_sizer.Add(style_grid, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
 
+        # Preview
         main_sizer.Add(wx.StaticText(panel, label="Preview:"), 0, wx.LEFT | wx.TOP, 5)
         self.preview = wx.StaticText(panel, label="", style=wx.ALIGN_LEFT)
         main_sizer.Add(self.preview, 0, wx.ALL, 5)
 
+        # Generates the name and lore JSON.
         gen_btn = wx.Button(panel, label="Save Name and Lore")
         gen_btn.Bind(wx.EVT_BUTTON, self.on_generate)
         main_sizer.Add(gen_btn, 0, wx.CENTER | wx.ALL, 5)
@@ -7879,7 +8163,6 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
 
     def load_formatted_text(self, ctrl, formatted_text):
         ctrl.Clear()
-        pos = 0
         current_style = rt.RichTextAttr()
 
         i = 0
@@ -7888,7 +8171,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
                 code = formatted_text[i + 1]
                 i += 2
                 if code in "0123456789abcdef":
-
+                    # Applies color
                     for name, (mc_code, wx_col) in COLOR_CODES.items():
                         if mc_code[1] == code:
                             current_style.SetTextColour(wx_col)
@@ -7903,7 +8186,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
                     current_style.SetTextEffectFlags(wx.TEXT_ATTR_EFFECT_STRIKETHROUGH)
                     current_style.SetTextEffects(wx.TEXT_ATTR_EFFECT_STRIKETHROUGH)
                 elif code == 'r':
-                    current_style = rt.RichTextAttr()
+                    current_style = rt.RichTextAttr()  # Resets the formatting
                 continue
             else:
                 ctrl.BeginStyle(current_style)
@@ -7954,6 +8237,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
             self.nbt_data['tag'] = tag
         tag['display'] = data['display']
         editor._record_inventory_undo(undo)
+
     def process_richtext(self, ctrl, single_line=False):
         result = []
         pos = 0
@@ -7986,6 +8270,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
                     prefix += STYLE_CODES["Underline"][0]
                 if attr.GetTextEffectFlags() & wx.TEXT_ATTR_EFFECT_STRIKETHROUGH:
                     prefix += STYLE_CODES["Strikethrough"][0]
+                # Obfuscated is simulated but applied to full line at end
 
                 last_format = attr
 
@@ -8002,6 +8287,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
         return result
 
     def apply_obfuscation(self, text):
+        import random  # Chooses the letter case independently for each character.
         return ''.join(random.choice([c.upper(), c.lower()]) if c.isalpha() else c for c in text)
 
     def get_code_by_color(self, wx_color):
@@ -8050,6 +8336,7 @@ _VANILLA_DURABLE_EQUIPMENT = re.compile(
 )
 
 def _item_has_durability(item, resources):
+    """Identifies damageable Bedrock Edition items using exact IDs or loaded pack definitions."""
     item_id = getattr(item.get('Name'), 'py_str', '')
     if not isinstance(item_id, str) or not item_id:
         return False
@@ -8081,12 +8368,17 @@ class ItemTools:
     def paste_tag(self, _self):
         copied_item = CLIP_BOARD.get('COPY')
         if copied_item is not None:
-            self._place_item(_self, copied_item)
+            try:
+                self._place_item(_self, copied_item)
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                wx.MessageBox(f"Could not paste the item.\n\nDetails: {error}", "Paste Item",
+                              wx.OK | wx.ICON_ERROR, _self.editor)
 
     def _place_item(self, _self, item):
+        """Copies an item into the destination slot and refreshes its existing controls."""
         key, slot_number = _self.Get_slot_map_key()
         keys = _self.editor.keys + [key]
-        current_nbt_list = _self.editor.selected_player[keys]
+        current_nbt_list = _self.editor._slot_items(key)
         new_tag = copy.deepcopy(item)
         new_tag['Slot'] = ByteTag(slot_number)
         resources = _self.editor.resources
@@ -8095,8 +8387,8 @@ class ItemTools:
         display_name = metadata.get('display_name') or bedrock_id or 'Unknown Item (No Name)'
         display_name = _self.editor._item_display_info(display_name, new_tag)
 
-        item_index = _inventory_item_index(current_nbt_list, slot_number, keys)
         undo = _self.editor._capture_inventory_undo(keys)
+        item_index = _self.editor._prepare_slot(key, slot_number, current_nbt_list)
         if item_index is None:
             current_nbt_list.append(new_tag)
         else:
@@ -8107,6 +8399,7 @@ class ItemTools:
         return new_tag, bedrock_id, display_name
 
     def _refresh_placed_item(self, _self, new_tag, bedrock_id, display_name):
+        """Refreshes one slot from its newly placed item."""
         _self.SetValue(getattr(new_tag.get('Count'), 'py_int', 0))
         _self.SetLabelText(bedrock_id)
         _self.SetTagData(new_tag)
@@ -8116,20 +8409,15 @@ class ItemTools:
         _self.Refresh()
 
     def _file_item_slot(self, _self):
+        """Resolves the live destination list and its selected item position."""
         editor = _self.editor
         key, slot = _self.Get_slot_map_key()
         path = editor.keys + [key]
-        if editor.selected_player[editor.keys] is not editor.inventory:
-            raise ValueError("This inventory is no longer current. Reopen it before transferring items.")
-        items = editor.selected_player[path]
-        if not isinstance(items, ListTag):
-            raise ValueError("The selected inventory has no valid item list.")
-        index = _inventory_item_index(items, slot, path)
-        if len(path) == 1 and key in ('Armor', 'Offhand') and index is None:
-            raise ValueError("The selected equipment slot is missing from the inventory data.")
-        return items, index, slot
+        items = editor._slot_items(key)
+        return items, _inventory_item_index(items, slot, path), slot
 
     def _validate_file_item(self, item):
+        """Identifies a single nonempty Bedrock Edition item compound without restricting its contents."""
         if (not isinstance(item, CompoundTag)
                 or not isinstance(item.get('Name'), StringTag) or not item['Name'].py_str.strip()
                 or not isinstance(item.get('Count'), ByteTag) or not item['Count'].py_int):
@@ -8138,6 +8426,7 @@ class ItemTools:
             raise ValueError("The item has invalid tag data.")
 
     def export_item(self, _self):
+        """Exports a copy of the selected item, including its displayed count and complete NBT."""
         try:
             items, index, _ = self._file_item_slot(_self)
             if index is None:
@@ -8150,6 +8439,7 @@ class ItemTools:
                           wx.OK | wx.ICON_ERROR, _self.editor)
             return
 
+        # Uses a filesystem-safe default name without changing the saved item identifier.
         name = re.sub(r'[^a-zA-Z0-9]+', ' ', item['Name'].py_str)[:100].strip().title()
         with wx.FileDialog(_self.editor, "Export Item", defaultFile=f"Item {name}.nbt" if name else "Item.nbt",
                            wildcard="NBT files (*.nbt)|*.nbt",
@@ -8170,6 +8460,7 @@ class ItemTools:
                           wx.OK | wx.ICON_ERROR, _self.editor)
 
     def import_item(self, _self):
+        """Loads one item into the selected slot without saving the world or changing the clipboard."""
         editor = _self.editor
         with wx.FileDialog(editor, "Import Item", wildcard="NBT files (*.nbt)|*.nbt",
                            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as dialog:
@@ -8187,6 +8478,7 @@ class ItemTools:
 
         current = items[index] if index is not None else None
         if current and getattr(current.get('Name'), 'py_str', ''):
+            # Replacing a container detaches the NBT used by its open contents editor.
             tag = current.get('tag')
             if isinstance(tag, CompoundTag) and any(
                     isinstance(window, InventoryEditor) and window.selected_player is editor.selected_player
@@ -8206,10 +8498,10 @@ class ItemTools:
         undo = _self.editor._capture_inventory_undo(path)
         _inventory_clear_slot(_self.editor.selected_player[path], slot, path)
         _self.delete_slot()
-
         _self.editor._record_inventory_undo(undo)
 
     def restore_full_durability(self, _self):
+        """Restores a damageable item's durability without changing its other NBT."""
         keys = _self.editor.keys + list(_self.Get_slot_map_key())
         item = _self.editor.selected_player[keys]
         if not _item_has_durability(item, _self.editor.resources):
@@ -8221,10 +8513,10 @@ class ItemTools:
         if isinstance(damage, (ByteTag, ShortTag, IntTag, LongTag)) and damage.py_int > 0:
             undo = _self.editor._capture_inventory_undo(keys[:-1])
             tag['Damage'] = type(damage)(0)
-
             _self.editor._record_inventory_undo(undo)
 
     def customize_durability(self, _self):
+        """Stages an exact durability damage value for the selected inventory item."""
         key, slot = _self.Get_slot_map_key()
         path = _self.editor.keys + [key]
         items = _self.editor.selected_player[path]
@@ -8245,6 +8537,7 @@ class ItemTools:
             return
         current = damage.py_int if damage is not None else 0
 
+        # The modal dialog keeps the selected item available while its value is edited.
         with wx.Dialog(_self.editor, title="Customize Durability") as dialog:
             sizer = wx.BoxSizer(wx.VERTICAL)
             padding = dialog.FromDIP(10)
@@ -8264,6 +8557,7 @@ class ItemTools:
             save_button.SetLabel("Save")
             sizer.Add(buttons, 0, wx.EXPAND | wx.ALL, padding)
 
+            # Rejects invalid input without truncating pasted numbers or clamping durability.
             last_text = value_field.GetValue()
 
             def on_value_changed(event):
@@ -8291,6 +8585,7 @@ class ItemTools:
 
         if value == current:
             return
+        # Retains existing numeric types when they can store the value without overflow.
         damage_type = IntTag
         if isinstance(damage, LongTag):
             damage_type = LongTag
@@ -8298,13 +8593,13 @@ class ItemTools:
             damage_type = ByteTag
         elif isinstance(damage, ShortTag) and -32768 <= value <= 32767:
             damage_type = ShortTag
+        # Updates the staged item without invoking the world writer.
         new_damage = damage_type(value)
         undo = _self.editor._capture_inventory_undo(path)
         if tag is None:
             item['tag'] = CompoundTag({'Damage': new_damage})
         else:
             tag['Damage'] = new_damage
-
         _self.editor._record_inventory_undo(undo)
 
     def make_unbreakable(self, _self):
@@ -8321,7 +8616,6 @@ class ItemTools:
             tag.pop('Unbreakable')
         else:
             tag['Unbreakable'] = ByteTag(1)
-
         _self.editor._record_inventory_undo(undo)
 
     def keep_on_death(self, _self):
@@ -8338,20 +8632,18 @@ class ItemTools:
             tag.pop('minecraft:keep_on_death')
         else:
             tag['minecraft:keep_on_death'] = ByteTag(1)
-
         _self.editor._record_inventory_undo(undo)
 
     def edit_add_armor_trims(self, _self):
-
+        # Matches stored trim and color values to their names in the menus.
         reversed_trims_dict = {v: k for k, v in trims_dict.items()}
         reversed_color_dict = {v: k for k, v in custom_color_dict.items()}
-        reversed_material_dict = {v: k for k, v in material_dict.items()}
 
         def save_data(evt):
             selected_trim = trim_choice.GetStringSelection()
             selected_material = material_choice.GetStringSelection()
             selected_color = color_choice.GetStringSelection()
-
+            # Gets the corresponding values from the dictionaries
             trim_key = trims_dict.get(selected_trim, None)
             material_key = material_dict.get(selected_material, None)
             color_key = custom_color_dict.get(selected_color, None)
@@ -8360,6 +8652,7 @@ class ItemTools:
                 print("Error: Invalid selection(s).")
                 return
 
+            # Applies the trim to the selected item's NBT.
             keys = _self.editor.keys + list(_self.Get_slot_map_key())
             current_nbt_data = _self.editor.selected_player[keys]
             undo = _self.editor._capture_inventory_undo(keys[:-1])
@@ -8374,6 +8667,7 @@ class ItemTools:
                     'Pattern': StringTag(trim_key)
                 })})
 
+            # Sets the color value if it's available
             if color_key:
                 current_nbt_data['tag']['customColor'] = IntTag(color_key)
             else:
@@ -8383,7 +8677,6 @@ class ItemTools:
             _self.editor.selected_player.save_player()
             panel.Close()
         def on_remove_all(evt):
-
             undo = _self.editor._capture_inventory_undo(keys[:-1])
             if 'tag' in current_nbt_data:
                 current_nbt_data['tag'].pop('Trim', None)
@@ -8402,11 +8695,12 @@ class ItemTools:
         remove_all_btn = wx.Button(panel, label="Clear All Trims")
         remove_all_btn.Bind(wx.EVT_BUTTON, on_remove_all)
         sizer.Add(remove_all_btn, 0, wx.ALL, 10)
-
+        # Trim Selection
         trim_label = wx.StaticText(panel, label="Select Trim")
         sizer.Add(trim_label, 0, wx.ALL, 5)
         trim_choice = wx.Choice(panel, choices=list(trims_dict.keys()))
 
+        # Sets current trim value if available
         current_trim = current_nbt_data.get('tag', {}).get('Trim', {}).get('Pattern', None)
 
         if current_trim and current_trim.py_str in trims_dict.values():
@@ -8416,10 +8710,12 @@ class ItemTools:
         trim_choice.SetMinSize(wx.Size(panel.FromDIP(290), -1))
         sizer.Add(trim_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
 
+        # Material Selection
         material_label = wx.StaticText(panel, label="Select Material")
         sizer.Add(material_label, 0, wx.ALL, 5)
         material_choice = wx.Choice(panel, choices=list(material_dict.keys()))
 
+        # Looks up the saved material when the item has a trim.
         current_material = current_nbt_data.get('tag', {}).get('Trim', {}).get('Material', None)
         if current_material and current_material.py_str in material_dict.values():
             material_choice.SetStringSelection(current_material.py_str)
@@ -8428,15 +8724,17 @@ class ItemTools:
         material_choice.SetMinSize(wx.Size(panel.FromDIP(290), -1))
         sizer.Add(material_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
 
+        # Custom Color Selection
+
         color_label = wx.StaticText(panel, label="Select Custom Color")
         sizer.Add(color_label, 0, wx.ALL, 5)
         color_choice = wx.Choice(panel, choices=list(custom_color_dict.keys()))
-        color_choice.SetSelection(-1)
 
+        # A missing or unknown value leaves the choice blank.
         current_color = current_nbt_data.get('tag', {}).get('customColor', None)
         if current_color and current_color.py_int in reversed_color_dict:
             color_name = reversed_color_dict[current_color.py_int]
-            color_choice.SetStringSelection(color_name)
+            color_choice.SetStringSelection(color_name)  # Sets the color name based on the hex value
         else:
             color_choice.SetSelection(-1)
         color_choice.SetMinSize(wx.Size(panel.FromDIP(290), -1))
@@ -8457,12 +8755,21 @@ class ItemTools:
         panel.Show()
 
     def edit_fireworks_data(self, _self):
-        title = _self.Parent.Parent.GetTitle()
-
+        """Edits the rocket settings while keeping its name, lore and other stored data."""
         keys = _self.editor.keys + list(_self.Get_slot_map_key())
-        current_nbt = _self.editor.selected_player[keys]
-
-        firework_data = current_nbt
+        current_nbt = _self.editor._inventory_data_at(_self.editor.selected_player, keys)
+        tag = current_nbt.get('tag', CompoundTag())
+        if not isinstance(tag, CompoundTag) or ('Fireworks' in tag and not isinstance(tag['Fireworks'], CompoundTag)):
+            wx.MessageBox("This item has invalid firework data.", "Edit Fireworks", wx.OK | wx.ICON_WARNING, _self)
+            return
+        fireworks = tag.get('Fireworks')
+        if fireworks is not None:
+            explosions = fireworks.get('Explosions', ListTag())
+            if (not isinstance(explosions, ListTag)
+                    or any(not isinstance(row, CompoundTag) for row in explosions)):
+                wx.MessageBox("This rocket has an invalid explosion list.", "Edit Fireworks",
+                              wx.OK | wx.ICON_WARNING, _self)
+                return
 
         frame = wx.Frame(_self, title="Edit Fireworks Explosions", style=_float_on_parent_style())
         frame.Freeze()
@@ -8488,7 +8795,7 @@ class ItemTools:
         }
         explosion_rows = []
         scroll_panel.Freeze()
-
+        # Flight input
         flight_sizer = wx.BoxSizer(wx.HORIZONTAL)
         flight_sizer.Add(wx.StaticText(scroll_panel, label="Flight:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
         flight_input = wx.SpinCtrl(scroll_panel, min=1, max=127, initial=2)
@@ -8500,8 +8807,13 @@ class ItemTools:
             header = wx.BoxSizer(wx.HORIZONTAL)
 
             header_label = wx.StaticText(parent_panel, label="Colors:" if label == "Color" else "Fade Colors:")
-            add_btn = wx.Button(parent_panel, label="+", size=frame.FromDIP(wx.Size(28, 28)))
-            remove_btn = wx.Button(parent_panel, label="-", size=frame.FromDIP(wx.Size(28, 28)))
+            add_btn = wx.Button(parent_panel, label="+", style=wx.BU_EXACTFIT)
+            remove_btn = wx.Button(parent_panel, label="-", style=wx.BU_EXACTFIT)
+            # Allows room for the button borders and text at the current display scale.
+            minimum = frame.FromDIP(28)
+            for button in (add_btn, remove_btn):
+                best = button.GetBestSize()
+                button.SetMinSize((max(minimum, best.width), max(minimum, best.height)))
             listbox = wx.ListBox(parent_panel, style=wx.LB_SINGLE)
             listbox.SetMinSize(frame.FromDIP(wx.Size(175, 75)))
 
@@ -8532,7 +8844,7 @@ class ItemTools:
 
             return section_sizer
 
-        def add_explosion(evt=None):
+        def add_explosion(evt=None, original=None):
             box = wx.StaticBox(scroll_panel, label="Explosion")
             container = wx.StaticBoxSizer(box, wx.VERTICAL)
 
@@ -8546,6 +8858,7 @@ class ItemTools:
             color_fade_sizer.Add(create_color_section("Fade", scroll_panel, fade_pickers), 1, wx.EXPAND)
             container.Add(color_fade_sizer, 0, wx.EXPAND | wx.ALL, 5)
 
+            # Options: type, flicker, trail
             options = wx.FlexGridSizer(1, 5, 5, 5)
             flicker_cb = wx.CheckBox(scroll_panel, label="Flicker")
             trail_cb = wx.CheckBox(scroll_panel, label="Trail")
@@ -8571,6 +8884,8 @@ class ItemTools:
             ])
             container.Add(options, 0, wx.ALL, 5)
 
+            # Stores the selected controls.
+            container.original = original
             container.color_pickers = color_pickers
             container.fade_pickers = fade_pickers
             container.flicker = flicker_cb
@@ -8584,34 +8899,48 @@ class ItemTools:
             scroll_panel.FitInside()
 
         def save_fireworks(evt):
+            # Keeps the listed color order and repetitions, including unfamiliar color IDs.
+            color_ids = {name: code for code, name in colors.items()}
+
+            def selected_colors(boxes):
+                return ByteArrayTag([color_ids[name] if name in color_ids else int(name)
+                                     for box in boxes for name in box.GetItems()])
+
             explosion_list = ListTag()
-
             for row in explosion_rows:
-                color_ids = [k for box in row.color_pickers for k, v in colors.items() if v in box.GetItems()]
-                fade_ids = [k for box in row.fade_pickers for k, v in colors.items() if v in box.GetItems()]
-
-                compound = CompoundTag({
-                    'FireworkColor': ByteArrayTag(color_ids),
-                    'FireworkFade': ByteArrayTag(fade_ids),
-                    'FireworkFlicker': ByteTag(1 if row.flicker.GetValue() else 0),
-                    'FireworkTrail': ByteTag(1 if row.trail.GetValue() else 0),
-                    'FireworkType': ByteTag(row.type_choice.GetSelection())
+                compound = copy.deepcopy(row.original) if row.original is not None else CompoundTag()
+                kind = row.type_choice.GetSelection()
+                if kind not in firework_types:
+                    kind = int(row.type_choice.GetStringSelection())
+                compound.update({
+                    'FireworkColor': selected_colors(row.color_pickers),
+                    'FireworkFade': selected_colors(row.fade_pickers),
+                    'FireworkFlicker': ByteTag(row.flicker.GetValue()),
+                    'FireworkTrail': ByteTag(row.trail.GetValue()),
+                    'FireworkType': ByteTag(kind)
                 })
                 explosion_list.append(compound)
 
-            firework_tag = CompoundTag({
-                'Fireworks': CompoundTag({
-                    'Explosions': explosion_list,
-                    'Flight': ByteTag(flight_input.GetValue())
-                })
-            })
-
+            # Updates only the rocket settings so custom item tags survive a save.
+            try:
+                latest = _self.editor._inventory_data_at(_self.editor.selected_player, keys)
+            except (KeyError, IndexError, TypeError):
+                latest = None
+            if latest is not current_nbt:
+                wx.MessageBox("This slot has changed. Reopen the item before editing it.",
+                              "Edit Fireworks", wx.OK | wx.ICON_WARNING, frame)
+                return
             undo = _self.editor._capture_inventory_undo(keys[:-1])
-            current_nbt['tag'] = firework_tag
+            updated = copy.deepcopy(current_nbt.get('tag', CompoundTag()))
+            settings = updated.get('Fireworks', CompoundTag())
+            settings['Explosions'] = explosion_list
+            settings['Flight'] = ByteTag(flight_input.GetValue())
+            updated['Fireworks'] = settings
+            current_nbt['tag'] = updated
             _self.editor._record_inventory_undo(undo)
             _self.editor.selected_player.save_player()
             frame.Close()
-
+        # Buttons
         btn_sizer = wx.BoxSizer(wx.HORIZONTAL)
         add_btn = wx.Button(scroll_panel, label="Add Explosion")
         save_btn = wx.Button(scroll_panel, label="Save")
@@ -8621,28 +8950,24 @@ class ItemTools:
         btn_sizer.Add(save_btn, 0, wx.ALL, 5)
         main_sizer.Add(btn_sizer, 0, wx.ALIGN_CENTER)
 
-        if firework_data and "Fireworks" in str(firework_data):
-            fw = firework_data['tag']["Fireworks"]
-            flight_input.SetValue(fw.get("Flight", ByteTag(1)).py_data)
-
-            for explosion in fw.get("Explosions", []):
-                add_explosion()
+        # Prefills existing data.
+        if fireworks is not None:
+            flight_input.SetValue(fireworks.get("Flight", ByteTag(1)).py_int)
+            for explosion in explosions:
+                add_explosion(original=explosion)
                 container = explosion_rows[-1]
-
-                container.type_choice.SetSelection(explosion.get("FireworkType", ByteTag(0)).py_data)
-                container.flicker.SetValue(bool(explosion.get("FireworkFlicker", ByteTag(0))))
-                container.trail.SetValue(bool(explosion.get("FireworkTrail", ByteTag(0))))
-
-                def populate_listbox(box, color_data):
-                    for color_id in color_data:
-                        if color_id in colors:
-                            box.Append(colors[color_id])
-
-                for box in container.color_pickers:
-                    populate_listbox(box, explosion.get("FireworkColor", ByteArrayTag([])).py_data)
-
-                for box in container.fade_pickers:
-                    populate_listbox(box, explosion.get("FireworkFade", ByteArrayTag([])).py_data)
+                kind = explosion.get("FireworkType", ByteTag(0)).py_int
+                if kind not in firework_types:
+                    container.type_choice.Append(str(kind))
+                    container.type_choice.SetSelection(len(firework_types))
+                else:
+                    container.type_choice.SetSelection(kind)
+                container.flicker.SetValue(bool(explosion.get("FireworkFlicker", ByteTag(0)).py_int))
+                container.trail.SetValue(bool(explosion.get("FireworkTrail", ByteTag(0)).py_int))
+                for boxes, key in ((container.color_pickers, "FireworkColor"),
+                                   (container.fade_pickers, "FireworkFade")):
+                    for color_id in explosion.get(key, ByteArrayTag([])).py_data:
+                        boxes[0].Append(colors.get(int(color_id), str(int(color_id))))
         else:
             add_explosion()
 
@@ -8658,6 +8983,7 @@ class ItemTools:
         frame.Show()
 
     def edit_enchants(self, _self):
+        # Provides the controls, events and layout flags for the enchantment editor.
         from wx import CheckBox, TextCtrl, Button, StaticText, BoxSizer, Frame, EVT_CHECKBOX, EVT_BUTTON, ALL, VERTICAL, HORIZONTAL
 
         font = wx.Font(11, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
@@ -8752,7 +9078,7 @@ class ItemTools:
                     cb = enchant_checkboxes[ench_id]
                     cb.Hide()
                     level_inputs[cb.GetId()].Hide()
-
+            # Preserves the original item-specific enchantment ordering.
             for ench_id in visible_ids:
                 cb = enchant_checkboxes[ench_id]
                 lvl = level_inputs[cb.GetId()]
@@ -8763,7 +9089,7 @@ class ItemTools:
             mode_note.Show(show_all or not normal_ids)
             scroll_panel.FitInside()
             main_sizer.Layout()
-
+            # Keeps the expanded catalog scrollable rather than fitting it beyond the display.
             try:
                 display_index = wx.Display.GetFromWindow(panel)
                 display = wx.Display(display_index) if display_index != wx.NOT_FOUND else wx.Display()
@@ -8799,7 +9125,8 @@ class ItemTools:
                 ctrl.Enable(False)
 
         def save_data(evt):
-
+            # Retains every checkbox state across Catalog mode changes.
+            # Validates selected levels before writing any item data.
             selected_levels = {}
             for ench_id in all_ids:
                 cb = enchant_checkboxes[ench_id]
@@ -8818,6 +9145,8 @@ class ItemTools:
                     return
                 selected_levels[ench_id] = level
 
+            # Preserves unknown enchantment IDs and unrelated enchantment NBT.
+            # An unchanged entry retains its original fields and ordering.
             tag_list = ListTag()
             written_ids = set()
             for entry in source_enchants:
@@ -8861,39 +9190,38 @@ class ItemTools:
         panel.Show()
 
     def open_container(self, event, item_name, editor, last_key):
-
-        CLIP_BOARD.pop('COPY', None)
+        CLIP_BOARD.pop('COPY', None) # Clears copied-item state before opening the container.
         last_key, slot = self.Get_slot_map_key()
 
+        # Preserves the displayed slot in the NBT path rather than converting it to a list index.
         for keyword, (list_key, title) in CONTAINERS.items():
 
             data_name = item_name.lower()
             if keyword in data_name:
-
+                # Builds the key path
                 keys = editor.keys + [last_key, slot, "tag"]
 
+                # Creates an empty list if no tag exists.
                 parent_nbt = self.editor.selected_player[keys[:-1]]
                 if not parent_nbt.get("tag", None):
                     undo = editor._capture_inventory_undo(keys[:-2])
                     parent_nbt["tag"] = CompoundTag({'Items': ListTag([])})
-
                     editor._record_inventory_undo(undo)
 
-                tag = parent_nbt["tag"]
-
+                # Opens the editor.
                 container_editor = InventoryEditor(editor, editor.selected_player, keys, title=title)
                 container_editor.Raise()
                 break
 
     def edit_name_lore(self, event, _self):
-
         name_lore = BedrockNameTagAndLoreEditor(_self)
         name_lore.Show(True)
 
     def edit_tag_window(self, event, _self):
-
+        # Creates the TAGEditor window
         tagedit = TAGEditor(_self, "Snbt Editor", _self,_self.last_key, _self.slot )
 
+        # Shows the editor window
         tagedit.Show(True)
 
     def banner_editor(self, event, _self):
@@ -8901,6 +9229,8 @@ class ItemTools:
         banner_select.Show(True)
 
 class IconButton(wx.Panel):
+    """Represents an inventory slot or tool button and its associated controls."""
+
     def __init__(self, parent, bedrock_id, display_name, count, icon_bitmap, slot,
                  editor, empty_slot_icon_id=None, *args, **kw):
         super().__init__(parent, *args, **kw)
@@ -8915,12 +9245,13 @@ class IconButton(wx.Panel):
         self._main_inventory_ui = bool(getattr(editor, "_main_inventory_ui", False))
         if self._compact_ui:
             if self._main_inventory_ui:
-
+                # Leaves room for inventory artwork at 1440p / 150% scaling.
                 slot_edge = (92 if _ui_is_1440p_150(editor)
                              else _ui_metric_three(editor, 76, 104, 154))
                 slot_font = _ui_metric(editor, 12, 14)
             else:
-
+                # Uses the compact 1440p / 150% slot size for the Ender Chest
+                # and selected containers; other windows use normal scaling.
                 slot_edge = (92 if (("Ender" in editor.GetTitle() or
                                      getattr(editor, "container_snapshot", None) is not None)
                                     and _ui_is_1440p_150(editor))
@@ -8930,7 +9261,8 @@ class IconButton(wx.Panel):
         else:
             slot_font = 18
             self._button_size = (80, 80)
-
+        # Uses a 76 px bitmap for the compact 1440p / 150% inventory layout;
+        # other slots use their normal artwork size.
         target_inventory_ui = self._main_inventory_ui or (
             self._compact_ui and ("Ender" in editor.GetTitle()
                                   or getattr(editor, "container_snapshot", None) is not None)
@@ -8944,6 +9276,7 @@ class IconButton(wx.Panel):
         self.last_key = ''
         self.tag_data = None
         self.icon_bitmap = icon_bitmap
+        # Placeholder identity belongs to the slot, not its current item.
         self.empty_slot_icon_id = empty_slot_icon_id
         self.slot_map_key = ()
         self.bedrock_id = bedrock_id
@@ -8953,7 +9286,8 @@ class IconButton(wx.Panel):
         self.editor = editor
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self.setup_load_check_button_or_text()
-
+        # wx determines the count field height for centered text at different
+        # DPI settings; only the width is explicitly sized.
         if self._compact_ui:
             if self._main_inventory_ui:
                 count_width = _ui_metric(editor, 60, 82)
@@ -8969,7 +9303,8 @@ class IconButton(wx.Panel):
         )
         self._recorded_count = self.count_box.GetValue()
         if self._compact_ui:
-
+            # Sets native control colours without depending on a hover or selection repaint
+            # before these native controls obtain their dark colours.
             self.SetBackgroundColour(wx.Colour(0, 0, 0))
             self.button.SetBackgroundColour(wx.Colour(46, 46, 46))
             self.button.SetForegroundColour(wx.Colour(255, 255, 255))
@@ -8986,16 +9321,23 @@ class IconButton(wx.Panel):
         self._drag_epoch = 0
         self._drag_moved = False
         self._drag_touched_slots = set()
-
+        # The editor's scroll panel owns mouse capture instead of an item button.
+        # This keeps native button painting independent of drag movement.
         self._drag_capture_window = None
         self.Bind(wx.EVT_WINDOW_DESTROY, self._on_drag_destroy)
 
     def _show_empty_slot_visual(self):
+        """Displays empty-slot artwork while preserving the empty item identity.
+
+        Ordinary slots and atlases without UI artwork use a blank bitmap.
+        """
         label = _UI_SLOT_LABELS.get(self.empty_slot_icon_id, 'Empty')
         self.bedrock_id = ''
         self.display_name = label
         self.button.SetName('Empty')
-        self.button.SetLabel('')
+        # Clearing an already blank label can remove the control that displays the equipment icon.
+        if self.button.GetLabel():
+            self.button.SetLabel('')
         bitmap = wx.NullBitmap
         if self.empty_slot_icon_id:
             try:
@@ -9011,12 +9353,14 @@ class IconButton(wx.Panel):
         self.button.SetToolTip(wx.ToolTip(label))
 
     def _finish_drag_visual(self):
+        """Ends the source-owned native drag exactly once, including its timer."""
         timer = getattr(self, '_drag_tick_timer', None)
         self._drag_tick_timer = None
         self._drag_epoch = getattr(self, '_drag_epoch', 0) + 1
         if timer is not None:
             timer.Stop()
-
+        # Preserves the scroll panel's permanent event bindings. Only
+        # clears capture ownership here without Bind / Unbind during wx mouse-up dispatch.
         self._drag_capture_window = None
         if getattr(self.editor, '_inventory_drag_source', None) is self:
             self.editor._inventory_drag_source = None
@@ -9030,7 +9374,7 @@ class IconButton(wx.Panel):
             except Exception as exc:
                 print(f'Inventory drag-image Hide failed: {exc}')
             try:
-
+                # EndDrag releases the capture originally acquired by BeginDrag.
                 drag.EndDrag()
             except Exception as exc:
                 print(f'Inventory drag-image EndDrag failed: {exc}')
@@ -9039,42 +9383,47 @@ class IconButton(wx.Panel):
         except (RuntimeError, AttributeError):
             pass
         if drag is not None:
-
+            # Native drag captures the mouse, so buttons can miss leave notifications.
+            # Refreshing after EndDrag restores their hover state.
             slots = tuple(getattr(self, '_drag_touched_slots', ()))
             self._drag_touched_slots = set()
             wx.CallAfter(self._restore_drag_slot_visuals, slots)
 
     def _restore_drag_slot_visuals(self, slots):
+        """Resets native hover / focus states only for slots touched by a drag."""
         for slot in slots:
             try:
                 slot._restore_slot_after_popup(slot.button)
             except (RuntimeError, AttributeError):
-
+                # The editor may have rebuilt or closed a slot before CallAfter.
                 pass
 
     def _restore_slot_after_popup(self, button):
+        """Removes stale native button hover / focus state after menus or drags."""
         try:
             if not button or not button.IsShownOnScreen():
                 return
             if button.GetScreenRect().Contains(wx.GetMousePosition()):
-                return
+                return  # Retains the highlight while the cursor hovers over this slot.
             if button.HasFocus():
                 self.editor.scroll_panel.SetFocus()
             if sys.platform == "win32":
-
+                # Sends a Windows mouse-leave message to clear stale hover highlighting.
                 ctypes.windll.user32.SendMessageW(
                     ctypes.c_void_p(int(button.GetHandle())), 0x02A3, 0, 0
                 )
             button.Refresh()
         except (RuntimeError, AttributeError):
-            pass
+            pass  # A popup action may already have replaced / destroyed this slot.
 
     def on_hover_leave(self, event):
         self.panel_leave = True
         source = CLIP_BOARD.get('SOURCE_SELF')
         if source is not None and source.drag_image is not None:
             source._drag_touched_slots.add(self)
-
+        # Leaves ReleaseMouse to EndDrag. BeginDrag owns capture until EndDrag;
+        # wxWidgets' capture stack can already be empty on an unrelated slot.
+        # Hover transitions do not create an independent mouse capture.
         try:
             self.button.Refresh()
             self.Refresh()
@@ -9083,6 +9432,7 @@ class IconButton(wx.Panel):
         event.Skip()
 
     def _refresh_item_tooltip(self):
+        """Reads the hovered slot from the current in-memory inventory."""
         if not self.slot_map_key:
             return
         if self.button.GetName() == 'Empty':
@@ -9109,6 +9459,7 @@ class IconButton(wx.Panel):
         if CLIP_BOARD.get('SLOT_SOURCE'):
             key, slot_number = self.Get_slot_map_key()
             CLIP_BOARD['SLOT_TARGET'] = (key, slot_number)
+            # Entering a slot is not a drop; the transfer occurs on button release.
 
         drag_id = DRAG_DATA_SOURCE.get('id')
         if drag_id:
@@ -9121,15 +9472,9 @@ class IconButton(wx.Panel):
         event.Skip()
 
     def complete_drag(self, event):
-        def key_from_title(container_title: str) -> Union[list[str], None]:
-            for key, (nbt_key, title) in CONTAINERS.items():
-                if title == container_title:
-                    return nbt_key
-            return None
-
+        """Moves, swaps or merges inventory items and refreshes the affected slots."""
         source_data = CLIP_BOARD.get('SLOT_SOURCE')
         if source_data is None:
-
             return False
 
         source_key, source_slot = source_data
@@ -9141,7 +9486,7 @@ class IconButton(wx.Panel):
                 and source_control.editor.selected_player is not self.editor.selected_player
                 and (isinstance(source_control.editor.selected_player, SelectedContainerStaging)
                      or isinstance(self.editor.selected_player, SelectedContainerStaging))):
-
+            # Two different LevelDB records cannot be moved by one UI-only drag.
             source_control._finish_drag_visual()
             CLIP_BOARD.clear()
             return False
@@ -9149,16 +9494,14 @@ class IconButton(wx.Panel):
         target_path = self.editor.keys + [target_key]
         test_source = source_editor_keys + [source_key, source_slot]
         test_target = self.editor.keys + [target_key, target_slot]
-        if test_target[:len(test_source)] == test_source:
+        if test_target[:len(test_source)] == test_source or test_source[:len(test_target)] == test_target:
 
             CLIP_BOARD.pop('COPY', None)
             source_control = CLIP_BOARD.get('SOURCE_SELF')
             if source_control is not None:
                 source_control._finish_drag_visual()
 
-            return False
-        self._target_title = self.Parent.Parent.GetTitle()
-        self._source_title = CLIP_BOARD['SOURCE_SELF'].Parent.Parent.GetTitle()
+            return False  # invalid move
         if not CLIP_BOARD.get('COPY'):
 
             return False
@@ -9176,8 +9519,11 @@ class IconButton(wx.Panel):
         if not source_button.button.GetBitmap().IsOk():
 
             return False
-        source_list = self.editor.selected_player[source_path]
-        target_list = self.editor.selected_player[target_path]
+        try:
+            source_list = self.editor._inventory_data_at(self.editor.selected_player, source_path)
+            target_list = self.editor._slot_items(target_key)
+        except (ValueError, KeyError, IndexError, TypeError):
+            return False
         source_index = _inventory_item_index(source_list, source_slot, source_path)
         target_index = _inventory_item_index(target_list, target_slot, target_path)
         if source_index is None:
@@ -9188,11 +9534,10 @@ class IconButton(wx.Panel):
         self._tar_empty = count_target.py_int <= 0
         if not self._tar_empty and target_index is None:
             return False
-        if self._tar_empty and target_index is None and (
-                len(target_path) == 1 and target_key in ('Armor', 'Offhand')):
-            return False
 
         undo = self.editor._capture_inventory_undo(source_path, target_path)
+        if target_index is None:
+            target_index = self.editor._prepare_slot(target_key, target_slot, target_list)
         self.SetValue(count_source)
         CLIP_BOARD['SOURCE_SELF'].SetValue(count_target)
         button_icon_source = source_button.button.GetBitmap()
@@ -9206,6 +9551,7 @@ class IconButton(wx.Panel):
         if not button_icon_source.IsOk():
 
             return False
+        # A valid placeholder bitmap does not make the destination occupied.
         if not self._tar_empty and button_icon_target.IsOk():
             source_button.button.SetBitmap(button_icon_target)
             source_button.button.SetToolTip(target_tip)
@@ -9219,101 +9565,66 @@ class IconButton(wx.Panel):
                 self.button.SetToolTip(source_tip)
                 self.button.SetName(button_name_source)
 
-        source_list_key = key_from_title(self._source_title)
-        target_list_key = key_from_title(self._target_title)
-
         def copy_nbt_item_fields(source, target, slot):
-            target['Name'] = source.get('Name', StringTag(''))
+            # A moved item keeps all its fields, including block data and add-on properties.
+            if target is source:
+                return
+            target.clear()
+            if source:
+                target.update(source)
+            else:
+                target.update({'Name': StringTag(''), 'Count': ByteTag(0), 'Damage': ShortTag(0)})
             target['Slot'] = ByteTag(slot)
-            target['Damage'] = source.get('Damage', ShortTag(0))
-            target['Count'] = source.get('Count', ByteTag(0))
-            target['tag'] = source.get('tag', CompoundTag({}))
-            source.pop('Block', None)
-            target.pop('Block', None)
-        source_static = True
-        target_static = True
 
-        if len(source_path) == 1 and source_path[0] in ('Armor', 'Offhand'):
-            source_static = True
-        elif self._source_title in [t[1] for t in CONTAINERS.values()][1:]:
-            source_static = False
-
-        if len(target_path) == 1 and target_path[0] in ('Armor', 'Offhand'):
-            target_static = True
-        elif self._target_title in [t[1] for t in CONTAINERS.values()][1:]:
-            target_static = False
+        # Ordinary containers drop a moved entry. Fixed positions keep an empty item.
+        source_static = source_key != 'Items'
 
         source_item = source_list[source_index]
         target_item = target_list[target_index] if target_index is not None else None
 
-        source_name = source_item.get('Name', StringTag('')).py_str
-        target_name = target_item.get('Name', StringTag('')).py_str if target_item else ''
+        def stack_fields(item):
+            return {key: value for key, value in item.items() if key not in ('Slot', 'Count')}
 
         source_count = source_item.get('Count', ByteTag(0)).py_int
         target_count = target_item.get('Count', ByteTag(0)).py_int if target_item else 0
 
         max_stack = 64
 
-        if not self._tar_empty and source_name == target_name:
-
+        if not self._tar_empty and stack_fields(source_item) == stack_fields(target_item):
+            # Matching names alone can hide different contents, enchantments or damage.
             combined_count = source_count + target_count
             if combined_count <= max_stack:
-
-                if target_static:
-                    target_item['Count'] = ByteTag(combined_count)
-                else:
-                    target_list[target_index]['Count'] = ByteTag(combined_count)
-
+                # Combines both counts into one stack.
+                target_item['Count'] = ByteTag(combined_count)
                 source_button.delete_slot()
                 self.SetValue(combined_count)
-
                 if source_static:
-                    copy_nbt_item_fields(CompoundTag({}), source_list[source_index], source_slot)
+                    copy_nbt_item_fields(CompoundTag({}), source_item, source_slot)
                 else:
                     source_list.pop(source_index)
-
             else:
-
                 remaining = combined_count - max_stack
-                self.SetValue(64)
-                CLIP_BOARD['SOURCE_SELF'].SetValue(remaining)
-
-                if target_static:
-                    target_item['Count'] = ByteTag(max_stack)
-                else:
-                    target_list[target_index]['Count'] = ByteTag(max_stack)
-
-                if source_static:
-                    source_item['Count'] = ByteTag(remaining)
-                else:
-                    source_list[source_index]['Count'] = ByteTag(remaining)
-
-        else:
-
-            if self._tar_empty:
-
-                if target_index is None:
-                    target_list.append(CompoundTag({}))
-                    target_index = len(target_list) - 1
-                copy_nbt_item_fields(source_list[source_index], target_list[target_index], target_slot)
-
-                if source_static:
-                    copy_nbt_item_fields(CompoundTag({}), source_list[source_index], source_slot)
-                else:
-                    source_list.pop(source_index)
-
+                self.SetValue(max_stack)
+                source_button.SetValue(remaining)
+                target_item['Count'] = ByteTag(max_stack)
+                source_item['Count'] = ByteTag(remaining)
+        elif self._tar_empty:
+            if target_index is None:
+                target_list.append(CompoundTag({}))
+                target_index = len(target_list) - 1
+            copy_nbt_item_fields(source_item, target_list[target_index], target_slot)
+            if source_static:
+                copy_nbt_item_fields(CompoundTag({}), source_item, source_slot)
             else:
+                source_list.pop(source_index)
+        else:
+            # Keeps a copy of the first item while swapping the two occupied slots.
+            temp = CompoundTag(dict(source_item))
+            copy_nbt_item_fields(target_item, source_item, source_slot)
+            copy_nbt_item_fields(temp, target_item, target_slot)
 
-                temp = CompoundTag({})
-                copy_nbt_item_fields(source_list[source_index], temp, target_slot)
-
-                if target_static:
-                    copy_nbt_item_fields(target_list[target_index], source_list[source_index], source_slot)
-                    copy_nbt_item_fields(temp, target_list[target_index], target_slot)
-                else:
-                    copy_nbt_item_fields(target_list[target_index], source_list[source_index], source_slot)
-                    copy_nbt_item_fields(temp, target_list[target_index], target_slot)
-
+        # Refreshes both controls from the transferred NBT when equipment is involved.
+        # This restores each empty slot's own artwork and updates occupied item metadata.
         if self.empty_slot_icon_id or source_button.empty_slot_icon_id:
             for control, items, path, slot_number in (
                     (source_button, source_list, source_path, source_slot),
@@ -9331,7 +9642,7 @@ class IconButton(wx.Panel):
                 else:
                     control.delete_slot()
         self.editor._record_inventory_undo(undo)
-
+        # Releases the source-owned drag image / capture after the transfer.
         source_control = CLIP_BOARD.get('SOURCE_SELF')
         if source_control is not None:
             source_control._finish_drag_visual()
@@ -9339,7 +9650,6 @@ class IconButton(wx.Panel):
         self.Refresh()
         return True
     def copy_tag_and_slot(self, event):
-
         key, slot_number = self.Get_slot_map_key()
         keys = self.editor.keys + [key]
 
@@ -9348,6 +9658,7 @@ class IconButton(wx.Panel):
         CLIP_BOARD['SLOT_SOURCE'] = key, slot_number
         CLIP_BOARD['SOURCE_SELF'] = self
 
+        # Finds an item by its matching Slot tag
         if len(keys) == 1 and keys[0] in ('Armor', 'Offhand'):
             CLIP_BOARD['COPY'] = current_nbt_list[slot_number]
         else:
@@ -9358,28 +9669,30 @@ class IconButton(wx.Panel):
                     CLIP_BOARD['COPY'] = item
                     break
 
+        # Leaves the clipboard unchanged when no item matches.
     def OnMouseMove(self, event):
         if self.drag_image is not None and event.Dragging() and event.LeftIsDown():
             self._track_drag_pointer()
         event.Skip()
 
     def _on_drag_parent_motion(self, event):
-
+        # The drag image captures the editor surface, not the button.
         if self.drag_image is not None and wx.GetMouseState().LeftIsDown():
             self._track_drag_pointer()
         event.Skip()
 
     def _on_drag_parent_left_up(self, event):
-
+        # Routes releases to the original click / drag logic even across slots.
         if self.drag_image is not None:
             self.on_left_click(event)
         else:
             event.Skip()
 
     def _on_drag_parent_capture_lost(self, event):
-
+        # Cancels the drag without committing when mouse capture is lost.
         if self.drag_image is not None:
             wx.CallAfter(self._cancel_lost_drag_capture)
+        # Handles mouse-capture loss without Skip, as required by wx.
 
     def _cancel_lost_drag_capture(self):
         if self.drag_image is not None:
@@ -9388,16 +9701,19 @@ class IconButton(wx.Panel):
                 CLIP_BOARD.clear()
 
     def OnMouseDown(self, event):
+        """Records a slot click and starts a drag preview for an occupied bitmap."""
         self.drag_start_pos = event.GetPosition()
         self._drag_origin_screen = wx.GetMousePosition()
         self._drag_moved = False
         self.is_mouse_down = True
 
         image = event.GetEventObject().GetBitmap()
+        # Empty placeholders retain ordinary click handling without a drag preview.
         if self.button.GetName() == 'Empty' or not image or not image.IsOk():
             event.Skip()
             return
 
+        # Ends a previous drag that may have lost its mouse-up before starting another.
         previous = CLIP_BOARD.get('SOURCE_SELF')
         if previous is not None:
             previous._finish_drag_visual()
@@ -9441,12 +9757,13 @@ class IconButton(wx.Panel):
         origin = getattr(self, '_drag_origin_screen', point)
         if abs(point.x - origin.x) >= 5 or abs(point.y - origin.y) >= 5:
             self._drag_moved = True
-
+        # wx.DragImage.Move expects coordinates relative to BeginDrag's owner.
         owner = getattr(self, '_drag_capture_window', None) or self.button
         self.drag_image.Move(owner.ScreenToClient(point))
 
     def _poll_inventory_drag(self, epoch):
-
+        # The source may not receive mouse-up because another child control is
+        # under the pointer. A source-owned timer observes physical release.
         self._drag_tick_timer = None
         if epoch != getattr(self, '_drag_epoch', None) or self.drag_image is None:
             return
@@ -9457,13 +9774,13 @@ class IconButton(wx.Panel):
             self._track_drag_pointer()
             self._drag_tick_timer = wx.CallLater(50, self._poll_inventory_drag, epoch)
         except (RuntimeError, AttributeError) as exc:
-
+            # Controls may be destroyed when closing or rebuilding an editor.
             print(f'Inventory drag canceled after control destruction: {exc}')
             self._finish_drag_visual()
             if CLIP_BOARD.get('SOURCE_SELF') is self:
                 CLIP_BOARD.clear()
         except Exception:
-            import traceback
+            import traceback  # Reports the inventory drag tracking exception.
             print('Inventory drag polling error:')
             traceback.print_exc()
             self._finish_drag_visual()
@@ -9471,6 +9788,7 @@ class IconButton(wx.Panel):
                 CLIP_BOARD.clear()
 
     def _release_inventory_drag(self):
+        """Ends the preview, then commits one validated release-point transfer."""
         if CLIP_BOARD.get('SOURCE_SELF') is not self or self.drag_image is None:
             self._finish_drag_visual()
             return
@@ -9482,10 +9800,10 @@ class IconButton(wx.Panel):
         self._finish_drag_visual()
         try:
             if moved and destination is not None and destination is not self:
-
+                # complete_drag validates NBT before updating the controls.
                 destination.complete_drag(None)
         except Exception:
-            import traceback
+            import traceback  # Reports the inventory drop exception.
             print('Inventory drop failed:')
             traceback.print_exc()
         finally:
@@ -9517,6 +9835,7 @@ class IconButton(wx.Panel):
 
         self.button.SetFocus()
 
+        # Gets and validates the button
         button = event.GetEventObject()
 
         menu = wx.Menu()
@@ -9580,6 +9899,7 @@ class IconButton(wx.Panel):
                 menu.Append(equipment_item)
                 self.Bind(wx.EVT_MENU, lambda e: self.open_equipment_change(), equipment_item)
 
+            # Every occupied item can use the enchantment editor.
             enchant_item = wx.MenuItem(menu, wx.ID_ANY, "Edit Enchants")
             menu.Append(enchant_item)
             self.Bind(wx.EVT_MENU, lambda e, _self=self: self.tools.edit_enchants(_self), enchant_item)
@@ -9626,6 +9946,7 @@ class IconButton(wx.Panel):
         screen_pos = wx.GetMousePosition()
         client_pos = self.ScreenToClient(screen_pos)
 
+        # Opens the context menu near the pointer.
         adjusted_pos = wx.Point(client_pos.x + 10, client_pos.y + 10)
 
         try:
@@ -9634,6 +9955,7 @@ class IconButton(wx.Panel):
             menu.Destroy()
             wx.CallAfter(self._restore_slot_after_popup, button)
     def open_equipment_change(self):
+        """Opens the Catalog for replacements of the selected equipment."""
         key, slot = self.Get_slot_map_key()
         path = self.editor.keys + [key]
         items = self.editor.selected_player[path]
@@ -9650,6 +9972,7 @@ class IconButton(wx.Panel):
             catalog.begin_equipment_change(self, family, choices)
 
     def replace_equipment(self, item_id):
+        """Changes the selected item's material while retaining its other NBT."""
         key, slot = self.Get_slot_map_key()
         path = self.editor.keys + [key]
         if self.editor.slot_map.get((key, slot)) is not self:
@@ -9675,14 +9998,16 @@ class IconButton(wx.Panel):
         self.icon_bitmap = bitmap
         self.button.SetName(item_id)
         self.SetBitmap(bitmap, label)
-        self.button.SetLabel('')
+        if self.button.GetLabel():
+            self.button.SetLabel('')
         self.Layout()
         self.Refresh()
         self.editor._record_inventory_undo(undo)
         return True
 
     def on_left_click(self, event):
-
+        # A source can lose its left-up to another slot. Whichever slot gets
+        # the release uses the same source-owned finalizer as the timer.
         had_local_mouse_down = bool(self.is_mouse_down)
         event.Skip()
         source = CLIP_BOARD.get('SOURCE_SELF')
@@ -9692,7 +10017,7 @@ class IconButton(wx.Panel):
             if moved or source is not self:
                 source._release_inventory_drag()
                 return
-
+            # An ordinary click, with no pointer movement, still opens menu.
             source._finish_drag_visual()
             CLIP_BOARD.clear()
         elif not had_local_mouse_down:
@@ -9706,16 +10031,17 @@ class IconButton(wx.Panel):
         if isinstance(self.button, wx.Button) and self.button.GetName() != 'Save':
             self.handle_button_click(self.button)
     def setup_load_check_button_or_text(self):
+        """Creates a slot button with item artwork, fallback text or an empty visual."""
         bedrock_id = self.bedrock_id
 
         if bedrock_id and not self.icon_bitmap:
             self.button = wx.Button(self, size=self._button_size, label=bedrock_id)
             font = self.button.GetFont()
-            font.SetPointSize(10)
+            font.SetPointSize(10)  # Uses a smaller text size
             self.button.SetFont(font)
             split_name = bedrock_id.split('_')
             bedrock_id = ''
-            for i,s in enumerate(split_name):
+            for i,s in enumerate(split_name): # Manual wrapping
                 if len(s) > 0:
                     bedrock_id += f'{s}_\n' if i != len(split_name)-1 else f'{s}'
 
@@ -9753,6 +10079,7 @@ class IconButton(wx.Panel):
         self.button.Bind(wx.EVT_RIGHT_DOWN, self.on_right_click)
         self.button.Bind(wx.EVT_MOTION, self.OnMouseMove)
         self.button.Bind(wx.EVT_LEFT_DCLICK, self.on_doubble_click)
+        # Only unoccupied equipment slots receive placeholder artwork.
         if not valid_bitmap and not self.bedrock_id and self.empty_slot_icon_id:
             self._show_empty_slot_visual()
     def OnTextChange(self, event):
@@ -9760,15 +10087,16 @@ class IconButton(wx.Panel):
 
         if not re.fullmatch(r"-?\d{0,3}", value):
             self.count_box.SetValue(re.sub(r"[^-\d]", "", value)[:3])
-
         self._record_count_edit()
 
     def _on_count_focus_lost(self, event):
+        """Records completed count typing while its inventory window is open."""
         if not self.IsBeingDeleted() and not self.editor.IsBeingDeleted():
             self._record_count_edit()
         event.Skip()
 
     def _record_count_edit(self):
+        """Records a completed count edit and updates matching slots in other open windows."""
         value = self.count_box.GetValue()
         if value != self._recorded_count:
             counts = {weakref.ref(peer): peer._recorded_count
@@ -9786,15 +10114,16 @@ class IconButton(wx.Panel):
             print(f"Error retrieving data from button: {e}")
             return
 
-        self.total_items = []
+        self.total_items = []  # Resets the state for this click
 
         key, slot = self.Get_slot_map_key()
-
+        # Generates the menu
         menu = wx.Menu()
         menu_item = wx.MenuItem(menu, wx.ID_ANY, "🟦🟦 LARGE MENU 🟦🟦")
         menu.Append(menu_item)
         self.Bind(wx.EVT_MENU, lambda e, idx=wx.ID_ANY: self.edit_click(e, idx), menu_item)
 
+        # Handles specific slot categories
         if key == 'Armor':
             self.total_items = list(armor_item_range[slot])
         elif key == 'Offhand':
@@ -9805,9 +10134,11 @@ class IconButton(wx.Panel):
         if self.total_items:
             self.update_main_menu(menu)
 
+        # Shows the popup menu near the mouse position
         self.show_popup_menu(menu)
 
     def handle_offhand(self, menu):
+        """Offers stable Bedrock Edition offhand choices without restricting manual edits."""
         arrow_variants = sorted(
             (item for item in SLOT_MENU_CATEGORIES['Combat']['Arrows']
              if item.startswith('arrow:')),
@@ -9839,17 +10170,25 @@ class IconButton(wx.Panel):
         self.button.SetName(name)
 
     def on_menu_item_selected(self, event, bedrock_id):
+        """Handles selection of an item from the menu."""
         self.namespace = 'minecraft:'
         custom_definition = self.editor.resources.get_custom_item_definition(bedrock_id)
         if custom_definition is None and bedrock_id not in self.editor.resources.data:
             return
+        key, slot = self.Get_slot_map_key()
+        try:
+            nbt = self.editor._slot_items(key)
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            wx.MessageBox(f"Could not place the item.\n\nDetails: {error}", "Place Item",
+                          wx.OK | wx.ICON_ERROR, self.editor)
+            return
         self.bedrock_id = bedrock_id
         self.title = self.editor.GetTitle()
         self.button.SetName(bedrock_id)
-        key, slot = self.Get_slot_map_key()
         item_id = bedrock_id
         item_damage = 0
-
+        # The atlas indexes certain Bedrock Edition variants by Damage rather than
+        # a distinct item Name. Each inventory slot resolves those keys.
         variant = re.fullmatch(
             r'(arrow|bed|potion|splash_potion|lingering_potion|goat_horn|ominous_bottle):([0-9]+)',
             bedrock_id,
@@ -9858,10 +10197,11 @@ class IconButton(wx.Panel):
             item_id = variant.group(1)
             item_damage = int(variant.group(2))
 
-        current_nbt = self.editor.selected_player[self.editor.keys]
-        nbt = current_nbt[key]
         tag_data = None if custom_definition is not None else check_set_default_book(bedrock_id)
 
+        # Retains the slot for later use
+
+        # Initializes the default tag structure
         self.tag_data = CompoundTag({
             "Name": StringTag(item_id if custom_definition is not None else self.namespace + item_id),
             "Damage": ShortTag(item_damage),
@@ -9869,7 +10209,7 @@ class IconButton(wx.Panel):
             "Slot": ByteTag(self.slot),
             "tag": CompoundTag({})
         })
-
+        # Checks if this is a container-type item (like a bundle)
         if custom_definition is None and any(keyword in bedrock_id for keyword in CONTAINERS):
 
             if 'bundle' in bedrock_id:
@@ -9887,18 +10227,16 @@ class IconButton(wx.Panel):
                     []
                 )
 
+        # Supplied tag_data (for example book data) replaces the default.
         if tag_data:
 
             self.tag_data['tag'] = tag_data
 
         path = self.editor.keys + [key]
-        item_index = _inventory_item_index(nbt, self.slot, path)
-        if item_index is None and len(path) == 1 and key in ('Armor', 'Offhand'):
-            return
-
+        # Take the snapshot before creating a missing list so Undo can restore its absence.
         undo = self.editor._capture_inventory_undo(path)
+        item_index = self.editor._prepare_slot(key, slot, nbt)
         ctrl_down = wx.GetKeyState(wx.WXK_CONTROL)
-
         if ctrl_down:
             count = min(64, custom_definition.get('max_stack_size', 64)) if custom_definition is not None else 64
             self.SetValue(count)
@@ -9912,7 +10250,6 @@ class IconButton(wx.Panel):
             nbt.append(self.tag_data)
         else:
             nbt[item_index] = self.tag_data
-
         icon_cache = self.editor.resources.get_scaled_cache
         if custom_definition is not None:
             icon_bitmap = icon_cache.get(bedrock_id) or icon_cache.get('barrier', wx.NullBitmap)
@@ -9932,16 +10269,17 @@ class IconButton(wx.Panel):
         self.SetName(bedrock_id)
         self.SetBitmap(icon[0], display_name)
         self.Refresh()
-
         self.editor._record_inventory_undo(undo)
 
     def _runtime_categories(self):
+        """Returns an isolated copy of the stable slot-menu taxonomy."""
         return {
             group_name: {subgroup: list(item_names) for subgroup, item_names in group_data.items()}
             for group_name, group_data in SLOT_MENU_CATEGORIES.items()
         }
 
     def _resolve_menu_refs(self, id_ranges):
+        """Resolves stable item IDs while retaining legacy numeric compatibility."""
         expanded_refs = []
         for item in id_ranges:
             if (
@@ -9973,9 +10311,11 @@ class IconButton(wx.Panel):
         return item_names
 
     def _menu_group_index(self, subgroup, item_name):
+        """Returns the stable type / material group used before alphabetizing."""
         shape_groups = {'Walls', 'Fences', 'Fence_Gates', 'Stairs', 'Slabs', 'Doors', 'Trapdoors'}
         if subgroup in shape_groups:
-
+            # Keeps broad material families together in large shape menus, then
+            # alphabetizes names inside each family.
             if (
                 item_name.startswith(MENU_WOOD_PREFIXES)
                 or item_name in {'fence', 'fence_gate', 'trapdoor'}
@@ -10068,6 +10408,7 @@ class IconButton(wx.Panel):
         )
 
     def add_category_menus(self, parent_menu):
+        """Adds the stable, type-organized Inventory Editor slot menu."""
         for group_name, group_data in self._runtime_categories().items():
             group_menu = wx.Menu()
             display_group = group_name.replace('_', ' ').replace('&', '&&')
@@ -10081,10 +10422,10 @@ class IconButton(wx.Panel):
                     for category_name, id_ranges in group_data.items():
                         sub_menu = wx.Menu()
                         display_category = category_name.replace('_', ' ')
-
+                        # Avoids awkward repeated group / subgroup labels.
                         if display_category == group_name.replace('_', ' '):
                             display_category = 'Other'
-
+                        # wx.Menu treats a single ampersand as a mnemonic marker.
                         display_category = display_category.replace('&', '&&')
                         group_menu.AppendSubMenu(sub_menu, display_category)
                         self._populate_menu_with_ranges(sub_menu, id_ranges, category_name)
@@ -10094,9 +10435,13 @@ class IconButton(wx.Panel):
                 print(f"Skipping {group_name}: unsupported type {type(group_data)}")
 
     def _populate_menu_with_ranges(self, menu, id_ranges, subgroup=None):
+        """Resolves, sorts, groups, and adds items to a compact popup menu."""
         item_names = self._resolve_menu_refs(id_ranges)
         subgroup = subgroup or ''
 
+        # Every submenu is alphabetized. Mixed submenus use a stable type or
+        # material group first so related items stay together instead of being
+        # scattered by one global alphabetical pass.
         item_names.sort(key=lambda name: self._menu_sort_key(subgroup, name))
 
         last_group = None
@@ -10112,6 +10457,7 @@ class IconButton(wx.Panel):
             last_group = group_index
 
     def add_items_to_menu(self, menu, item_ref, seen_names=None):
+        """Adds one item to a menu by legacy index or stable identifier."""
         if isinstance(item_ref, str):
             item_name = item_ref
             if item_name not in self.editor.resources.data:
@@ -10147,6 +10493,7 @@ class IconButton(wx.Panel):
         )
 
     def update_main_menu(self, menu):
+        """Updates the main menu with items similar to the submenu behavior."""
         for item_id in self.total_items:
             if 0 <= item_id < len(self.editor.resources.get_items_id):
                 item_name = self.editor.resources.get_items_id[item_id]
@@ -10163,14 +10510,15 @@ class IconButton(wx.Panel):
             self.Bind(wx.EVT_MENU, lambda event, idx=item_id: self.on_menu_item_selected(menu, self.editor.resources.get_items_id[idx]), menu_item)
 
     def create_submenu(self, parent_menu, submenu_name, item_range):
+        """Adds icon-labeled items using the shared stable-ID menu builder."""
         submenu = wx.Menu()
         parent_menu.AppendSubMenu(submenu, submenu_name.replace('_', ' '))
         self._populate_menu_with_ranges(submenu, item_range, submenu_name)
 
-    def Get_slot_map_key(self):
+    def Get_slot_map_key(self): # Tracks the main slot key.
         return self.slot_map_key
 
-    def Set_slot_map_key(self, k,i):
+    def Set_slot_map_key(self, k,i): # Tracks the main slot key.
         self.slot_map_key = (k, i)
 
     def clear_bitmap(self):
@@ -10222,7 +10570,6 @@ class IconButton(wx.Panel):
         return ByteTag( int(self.count_box.GetValue()))
 
     def edit_click(self, _, idx):
-
         self.icon_resources = IconResources()
         self.icon_resources.toggle_catalog(self.editor, self.editor, self.Get_slot_map_key())
 
@@ -10244,6 +10591,7 @@ class IconButton(wx.Panel):
         self.count_box.Hide()
 
     def delete_slot(self):
+        """Clears the control's item state and restores its empty-slot appearance."""
         self.SetLabelText('')
         self.SetTagData(None)
         self.icon_bitmap = None
@@ -10261,7 +10609,7 @@ class IconButton(wx.Panel):
 class InventoryEditorList(wx.Frame):
 
     def __init__(self, parent, canvas, world):
-        super().__init__(parent, title="Player List Double Click to Load", size=(480, 260),
+        super().__init__(parent, title="Double-click a player to load", size=(480, 260),
                          style=_float_on_parent_style())
         self.parent = parent
         self.canvas = canvas
@@ -10270,6 +10618,7 @@ class InventoryEditorList(wx.Frame):
         self.player_data = PlayersData(world)
         self.player_list = self.player_data.get_loaded_players_list
 
+        # Point-sized fonts are DPI-aware without additional display scaling.
         self.font = wx.Font(19, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
         self.SetFont(self.font)
         self.SetForegroundColour((0, 255, 0))
@@ -10303,7 +10652,7 @@ class InventoryEditorList(wx.Frame):
         try:
             longest = max(self.player_list, key=len) if self.player_list else "~local_player"
             text_width, text_height = self.list_ctrl.GetTextExtent(longest)
-
+            # Sizes against the window display rather than the primary monitor.
             try:
                 display_index = wx.Display.GetFromWindow(self)
                 if display_index == wx.NOT_FOUND and self.GetParent() is not None:
@@ -10322,11 +10671,12 @@ class InventoryEditorList(wx.Frame):
 
             title_floor = _ui_metric(self, 480, 760)
             text_pad = _ui_metric(self, 170, 260)
-
+            # Reduces unused width while leaving room for player names.
+            # The measured text width still determines the required minimum.
             if compact_1080p:
                 title_floor = self.FromDIP(360)
             elif _ui_is_1440p_150(self):
-
+                # Reserves enough caption width for the complete title.
                 title_floor = 520
                 text_pad = 155
             desired_width = max(title_floor, text_width + text_pad)
@@ -10367,7 +10717,7 @@ class InventoryEditorList(wx.Frame):
         if editor in self.open_editors:
             self.open_editors.remove(editor)
         event.Skip()
-
+# End of Inventory Editor
 class RemapVillagers(wx.Frame):
     def __init__(self, parent, canvas, world, *args, **kw):
         super(RemapVillagers, self).__init__(parent, *args, **kw,
@@ -10392,11 +10742,11 @@ class RemapVillagers(wx.Frame):
         self._sizer_b = wx.BoxSizer(wx.HORIZONTAL)
         self._sizer_top_buttons = wx.GridSizer(0, 2, pad, pad)
         self.SetSizer(self._sizer)
-        self.info_text = "Click on an item in list to see more option below:"
+        self.info_text = "Select a village to see its options below."
         self.info = wx.StaticText(self, label=self.info_text)
         self.list = wx.ListBox(self, style=wx.LB_SINGLE,
                                size=self.FromDIP(wx.Size(510, 230)))
-        self.del_all = wx.Button(self, label="delete all village data")
+        self.del_all = wx.Button(self, label="Delete All Village Data")
         self.re_cal = wx.Button(self, label="Rebuild Village Data\n(Unavailable)")
         self.re_cal.Enable(False)
         self.re_cal.SetToolTip("Village rebuilding is unavailable. Export and restore of village sync data remain available.")
@@ -10413,9 +10763,9 @@ class RemapVillagers(wx.Frame):
             "Fully Enchanted Diamond Tools",
             "Everything costs 64",
             "Everything costs 7",
-            'Remove all Enchants',
+            'Remove Enchantments',
             'Random prices for everything',
-            'Unlock All trades'
+            'Unlock All Trades'
         ]
         self.check_list = wx.CheckListBox(self, choices=self.items,
                                           size=self.FromDIP(wx.Size(260, 230)))
@@ -10437,6 +10787,8 @@ class RemapVillagers(wx.Frame):
         self._sizer.Add(self._sizer_b, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, pad)
         self._sizer_b.Hide(self.check_list)
 
+        # Creates the selection actions once, rather than adding new controls
+        # every time a different village is selected.
         self.sizer = wx.GridSizer(0, 2, pad, pad)
         self.go_to = wx.Button(self, label="Go to location")
         self.select_center = wx.Button(self, label="Select Center")
@@ -10457,7 +10809,7 @@ class RemapVillagers(wx.Frame):
         self.Layout()
 
     def on_select_list(self, _):
-
+        # Selection actions are available only for a village in the current list.
         has_selection = self.list.GetStringSelection() in self.village_locations
         if has_selection:
             self._sizer_b.Show(self.check_list)
@@ -10505,106 +10857,106 @@ class RemapVillagers(wx.Frame):
         ENCHANTMENTS = {
             "fletcher": {
                 "minecraft:bow": [
-                    (19, 5),
-                    (34, 4),
-                    (22, 1),
-                    (17, 3),
+                    (19, 5),  # Power V
+                    (34, 4),  # Piercing IV
+                    (22, 1),  # Infinity I
+                    (17, 3),  # Unbreaking III
                 ]
             },
             "weaponsmith": {
                 "minecraft:diamond_sword": [
-                    (14, 4),
-                    (13, 2),
-                    (15, 10),
-                    (17, 3),
-                    (26, 1),
+                    (14, 4),  # Looting IV
+                    (13, 2),  # Fire Aspect II
+                    (15, 10),  # Efficiency X
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending I
                 ],
                 "minecraft:diamond_axe": [
-                    (16, 1),
-                    (18, 4),
-                    (15, 10),
-                    (17, 3),
-                    (26, 1),
+                    (16, 1),  # Silk Touch I
+                    (18, 4),  # Fortune IV
+                    (15, 10),  # Efficiency X
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending I
                 ]
             },
                 "toolsmith": {
                 "minecraft:diamond_pickaxe": [
-                    (16, 1),
-                    (18, 4),
-                    (15, 10),
-                    (17, 3),
-                    (26, 1),
+                    (16, 1),  # Silk Touch I
+                    (18, 4),  # Fortune IV
+                    (15, 10),  # Efficiency X
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending I
                 ],
                 "minecraft:diamond_shovel": [
-                    (16, 1),
-                    (18, 4),
-                    (15, 10),
-                    (17, 3),
-                    (26, 1),
+                    (16, 1),  # Silk Touch I
+                    (18, 4),  # Fortune IV
+                    (15, 10),  # Efficiency X
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending I
                 ],
                 "minecraft:diamond_hoe": [
-                    (16, 1),
-                    (18, 4),
-                    (15, 10),
-                    (17, 3),
-                    (26, 1),
+                    (16, 1),  # Silk Touch I
+                    (18, 4),  # Fortune IV
+                    (15, 10),  # Efficiency X
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending I
                 ],
                     "minecraft:diamond_axe": [
-                        (16, 1),
-                        (18, 4),
-                        (15, 10),
-                        (17, 3),
-                        (26, 1),
+                        (16, 1),  # Silk Touch I
+                        (18, 4),  # Fortune IV
+                        (15, 10),  # Efficiency X
+                        (17, 3),  # Unbreaking III
+                        (26, 1),  # Mending I
                     ]
             },
             "armorer": {
                 "minecraft:diamond_helmet": [
-                    (8, 3),
-                    (6, 3),
-                    (5, 3),
-                    (0, 5),
-                    (1, 5),
-                    (3, 5),
-                    (5, 5),
-                    (17, 3),
-                    (26, 1),
+                    (8, 3),  # Aqua Affinity
+                    (6, 3),  # Respiration III
+                    (5, 3),  # Thorns III
+                    (0, 5),  # Protection IV
+                    (1, 5),  # Fire Protection IV
+                    (3, 5),  # Blast Protection IV
+                    (5, 5),  # Projectile Protection IV
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending I
                 ],
                 "minecraft:diamond_chestplate": [
-                    (5, 3),
-                    (0, 5),
-                    (1, 5),
-                    (3, 5),
-                    (5, 5),
-                    (17, 3),
-                    (26, 1),
+                    (5, 3),  # Thorns III
+                    (0, 5),  # Protection IV
+                    (1, 5),  # Fire Protection IV
+                    (3, 5),  # Blast Protection IV
+                    (5, 5),  # Projectile Protection IV
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending I
                 ],
                 "minecraft:diamond_leggings": [
-                    (37, 5),
-                    (5, 3),
-                    (0, 5),
-                    (1, 5),
-                    (3, 5),
-                    (5, 5),
-                    (17, 3),
-                    (26, 1),
+                    (37, 5),  # Swift Sneak V
+                    (5, 3),  # Thorns III
+                    (0, 5),  # Protection IV
+                    (1, 5),  # Fire Protection IV
+                    (3, 5),  # Blast Protection IV
+                    (5, 5),  # Projectile Protection IV
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending
                 ],
                 "minecraft:diamond_boots": [
 
-                    (7, 3),
-                    (25, 2),
-                    (2, 4),
-                    (36, 3),
-                    (5, 3),
-                    (0, 5),
-                    (1, 5),
-                    (3, 5),
-                    (5, 5),
-                    (17, 3),
-                    (26, 1),
+                    (7, 3),  # Deep Walker
+                    (25, 2),  # Frost Walker
+                    (2, 4),  # Feather Falling
+                    (36, 3),  # Soul Speed
+                    (5, 3),  # Thorns III
+                    (0, 5),  # Protection IV
+                    (1, 5),  # Fire Protection IV
+                    (3, 5),  # Blast Protection IV
+                    (5, 5),  # Projectile Protection IV
+                    (17, 3),  # Unbreaking III
+                    (26, 1),  # Mending
                 ]
             }
         }
-        flags = {
+        flags = {  # Alternate enchantment combinations for eligible tools.
             'minecraft:diamond_boots': False,
             'minecraft:diamond_pickaxe': False,
             'minecraft:diamond_axe': False,
@@ -10618,7 +10970,6 @@ class RemapVillagers(wx.Frame):
             return half
 
         def apply_enchantments(r, profession):
-
             def toggle_enchantment(flag_name):
                 if flags[flag_name]:
                     r['sell']['tag']['ench'].pop(0)
@@ -10629,7 +10980,7 @@ class RemapVillagers(wx.Frame):
             item_name = str(r['sell'].get('Name'))
 
             if item_name in ENCHANTMENTS.get(profession, {}):
-                if 6 in self.check_list.GetCheckedItems():
+                if 6 in self.check_list.GetCheckedItems(): # Removes the enchantment
                     list_ench = CompoundTag({'ench': ListTag([])})
                     r['sell']['tag'] = list_ench
 
@@ -10647,8 +10998,8 @@ class RemapVillagers(wx.Frame):
 
         selection = self.list.GetStringSelection()
         sel_byte = selection.split(':')[1].encode()
-        import random
-        for k, v in self.level_db.iterate(start=b'VILLAGE', end=b'\xFF' * 40):
+        import random  # Randomizes trade quantities when selected.
+        for k, v in self.level_db.iterate(start=b'VILLAGE', end=b'\xFF' * 40):  # long end
             if sel_byte + b'_DWELLERS' in k:
 
                 updated_actors = {}
@@ -10660,8 +11011,8 @@ class RemapVillagers(wx.Frame):
                             uid = a.get('ID').py_data
                             uuid = struct.pack('<q', uid)
                             acnt, wrldcnt = struct.unpack('<LL', uuid)
-                            wc = 4294967296 - wrldcnt
-                            prefix = struct.pack('>LL', wc, acnt)
+                            wc = (-wrldcnt) & 0xffffffff
+                            prefix = struct.pack('>LL', wc, acnt) # Converts the ID to an actor prefix
                             data = self.level_db.get(b'actorprefix'+prefix)
                             act_nbt = load(data,compressed=False, little_endian=True,
                                            string_decoder=utf8_escape_decoder).compound
@@ -10722,8 +11073,8 @@ class RemapVillagers(wx.Frame):
                             uid = a.get('ID').py_data
                             uuid = struct.pack('<q', uid)
                             acnt, wrldcnt = struct.unpack('<LL', uuid)
-                            wc = 4294967296 - wrldcnt
-                            prefix = struct.pack('>LL', wc, acnt)
+                            wc = (-wrldcnt) & 0xffffffff
+                            prefix = struct.pack('>LL', wc, acnt)  # Converts the ID to an actor prefix
                             data = self.level_db.get(b'actorprefix' + prefix)
                             act_nbt = load(data, compressed=False, little_endian=True,
                                            string_decoder=utf8_escape_decoder).compound
@@ -10741,14 +11092,12 @@ class RemapVillagers(wx.Frame):
         previous_selection = self.list.GetStringSelection()
         self.village_locations = {}
         items_info = []
-        list_dwellers = []
-        dwellers = {}
         for k, v in self.level_db.iterate(start=b'VILLAGE', end=b'\xFF' * 40):
             if b'INFO' in k:
                 nbt_info = load(v, compressed=False, little_endian=True,
                                string_decoder=utf8_escape_decoder).compound
-                x0,y0,z0 = nbt_info.get('X0').py_int, nbt_info.get('Y0').py_int,nbt_info.get('Z0').py_int
-                x1, y1, z1 = nbt_info.get('X1').py_int,nbt_info.get('Y1').py_int,nbt_info.get('Z1').py_int
+                x0,y0,z0 = nbt_info.get('X0').py_int, nbt_info.get('Y0').py_int,nbt_info.get('Z0').py_int # Village boundary coordinate.
+                x1, y1, z1 = nbt_info.get('X1').py_int,nbt_info.get('Y1').py_int,nbt_info.get('Z1').py_int # Village boundary coordinate.
 
                 mid = tuple((a + b) // 2 for a, b in zip((x0, y0, z0), (x1, y1, z1)))
                 key_list = str(k.decode()).split('_')
@@ -10767,6 +11116,7 @@ class RemapVillagers(wx.Frame):
 
     @staticmethod
     def _village_sync_record_parts(key):
+        """Identifies the village and record type in a Bedrock Edition village database key."""
         if not isinstance(key, str) or not key.startswith('VILLAGE_'):
             raise ValueError(f"Invalid village sync key: {key!r}")
         stem, separator, record_type = key.rpartition('_')
@@ -10779,7 +11129,8 @@ class RemapVillagers(wx.Frame):
         return f"VILLAGE_{dimension}_{village_id}_", record_type
 
     def restore_villager_data(self, _):
-
+        # Only village sync records are restored. Actor snapshots require a
+        # separate entity-index recovery procedure and are not written here.
         with wx.FileDialog(
                 self, 'Open Village Sync Data',
                 wildcard='NBT files (*.nbt)|*.nbt|All files (*.*)|*.*',
@@ -10831,6 +11182,7 @@ class RemapVillagers(wx.Frame):
             if set(staged) != needed:
                 raise ValueError('The village sync backup is incomplete; all four records are required.')
 
+            # Reads every previous value before the first database write.
             previous = {}
             for key in staged:
                 try:
@@ -10953,8 +11305,7 @@ class RemapVillagers(wx.Frame):
             file_path = dialog.GetPath()
         temp_path = None
         try:
-
-            import tempfile
+            # Writes the complete backup before replacing the chosen file.
             with tempfile.NamedTemporaryFile(mode='wb', prefix='.village_sync_',
                                              suffix='.tmp', dir=os.path.dirname(file_path),
                                              delete=False) as temporary:
@@ -10981,7 +11332,7 @@ class RemapVillagers(wx.Frame):
             'Village Sync Data', wx.OK | wx.ICON_INFORMATION, self)
 
     def del_village_data(self,_):
-        for k, v in self.level_db.iterate(start=b'VILLAGE', end=b'\xFF' * 40):
+        for k, v in self.level_db.iterate(start=b'VILLAGE', end=b'\xFF' * 40): #long end
             if b'VILLAGE' in k:
                 self.level_db.delete(k)
         self.get_villager_locations()
@@ -10997,7 +11348,6 @@ class RemapVillagers(wx.Frame):
 
 class ResetVaults():
     def __init__(self, parent, canvas, world):
-
         self.parent = parent
         self.canvas = canvas
         self.world = world
@@ -11005,7 +11355,8 @@ class ResetVaults():
         self.progress = ProgressBar()
 
     def reset_vaults(self):
-
+        """Resets vault reward tracking and reports incomplete chunk operations."""
+        # Retains the coordinates for the progress count and the actual scan.
         chunks = list(self.world.all_chunk_coords(self.canvas.dimension))
         total = len(chunks)
         processed = 0
@@ -11019,15 +11370,15 @@ class ResetVaults():
             if self.world.level_wrapper.platform == 'bedrock':
                 key = self.get_dim_chunkkey(cx, cz)
                 try:
-                    self.level_db.delete(key + b'w')
+                    self.level_db.delete(key + b'w')  # Ox77
                 except KeyError:
-                    pass
+                    pass  # Chunks do not all have a vault index record.
                 except Exception as error:
                     failures.append((cx, cz, "vault index", type(error).__name__))
                 try:
                     be_data = self.level_db.get(key + b"1")
                 except KeyError:
-                    continue
+                    continue  # Chunks without block entities are normal.
                 except Exception as error:
                     failures.append((cx, cz, "block-entity read", type(error).__name__))
                     continue
@@ -11044,7 +11395,7 @@ class ResetVaults():
                     cleared_lists += pending_lists
                 except Exception as error:
                     failures.append((cx, cz, "block-entity update", type(error).__name__))
-            else:
+            else:  # Java Edition uses raw chunk records instead of Bedrock Edition LevelDB keys.
                 try:
                     if self.world.has_chunk(cx, cz, self.canvas.dimension):
                         chunk_data = self.world.level_wrapper.get_raw_chunk_data(
@@ -11127,7 +11478,6 @@ class ChunkManager:
         self.last_offset_move = min((x, z) for x, z in self.org_key)
 
     def the_chunks(self):
-
         if self.parent._all_chunks.GetValue():
             self.all_chunks = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
         else:
@@ -11139,14 +11489,13 @@ class ChunkManager:
         return copy.deepcopy(self.chunks)
 
     def create_selection_map(self):
-
         if self.platform == 'bedrock':
             selection_map = {
                 (x, z): SelectionBox((x * 16, self.y_range[0], z * 16), (x * 16 + 16, self.y_range[1], z * 16 + 16))
                 for k in self.chunks.keys() for x, z in [struct.unpack('<ii', k[0:8])]
             }
             return selection_map
-        else:
+        else:  # Java Edition
             selection_map = {
                 (x, z): SelectionBox((x * 16, self.y_range[0], z * 16), (x * 16 + 16, self.y_range[1], z * 16 + 16))
                 for k in self.chunks.keys() for x, z in [k]
@@ -11154,7 +11503,6 @@ class ChunkManager:
             return selection_map
 
     def outer_chunks(self, _range):
-
         out_side_chunks = {}
         inside = list(self.selection.keys())
         surrounding_coords = []
@@ -11172,7 +11520,6 @@ class ChunkManager:
         return out_side_chunks
 
     def apply_selection(self):
-
         tx, tz = self.last_offset_move
         self.move_all_chunks_to(tx, tz)
         self.org_key = list(self.selection.keys())
@@ -11239,7 +11586,7 @@ class ChunkManager:
             be['z'] = IntTag(new_z * 16)
         return chunk_data
 
-    def update_chunk_keys_entities(self, chunk_dict, new_key, new_x, new_z, x_old, z_old):
+    def update_chunk_keys_entities(self, chunk_dict, new_key, new_x, new_z, x_old, z_old):  # Bedrock Edition
         dim = self.current_dim_key
 
         new_dict = {}
@@ -11280,9 +11627,11 @@ class ChunkManager:
                             pairz = be.tag['pairz'].py_int % 16
                             pairx = be.tag['pairx'].py_int % 16
 
+                            # Calculates the actual chunk positions of each pair
                             pair_chunk_x = same_x - x_old + new_x
                             pair_chunk_z = same_z - z_old + new_z
 
+                            # Adjusts the chunk coordinates only when they differ.
                             if same_x != x_old:
                                 raw_pair_x = (pair_chunk_x * 16) + pairx
                             else:
@@ -11302,7 +11651,7 @@ class ChunkManager:
                     new_dict[new_key + dim + main_key] = chunk_dict.pop(ik)
         return new_dict
 
-    def update_entities(self, entity_dict, new_x, new_z):
+    def update_entities(self, entity_dict, new_x, new_z):  # Bedrock Edition
 
         new_dict = {}
         new_digp = b''
@@ -11348,7 +11697,6 @@ class ChunkManager:
             return {}
 
     def move_all_selection_boxes(self, offset_x, offset_z):
-
         current_x, current_z = self.last_offset_move
         offset_xx = offset_x + current_x
         offset_zz = offset_z + current_z
@@ -11396,7 +11744,7 @@ class ChunkManager:
             chunkkey = struct.pack('<ii', xx, zz)
         return chunkkey
 
-    def get_dim_vpath_java_dir(self, regonx, regonz, folder='region'):
+    def get_dim_vpath_java_dir(self, regonx, regonz, folder='region'):  # entities
         file = "r." + str(regonx) + "." + str(regonz) + ".mca"
         path = self.world.level_wrapper.path
         full_path = ''
@@ -11422,7 +11770,7 @@ class ChunkManager:
             current_entites_values.append(int.from_bytes(k[15:], 'big'))
 
         if len(current_entites_values) > 0:
-            return max(current_entites_values) + 1
+            return max(current_entites_values) + 1  # the next available slot for the last save
         else:
             return 0
 
@@ -11481,7 +11829,6 @@ class ChunkManager:
         self.canvas.selection.set_selection_group(merged)
 
     def go_to_loaded(self, _):
-
         selection_values = list(self.selection.values())
         location = selection_values[0].point_2
         self.canvas.camera.set_location(location)
@@ -11518,7 +11865,6 @@ class ChunkManager:
         self.canvas.selection.set_selection_group(merged)
 
     def renderer(self, _):
-
         for c in self.chunks.keys():
             if self.world.level_wrapper.platform == 'bedrock':
                 x, z = struct.unpack('<ii', c)
@@ -11541,7 +11887,7 @@ class ChunkManager:
             for i, (c, v) in enumerate(self.chunks.items()):
                 if self.parent.include_blocks.GetValue():
                     for k, d in v["chunk_data"].items():
-                        if k[-1] == 58 or k[-1] == 51:
+                        if k[-1] == 58 or k[-1] == 51: #ticking
                             nbt = unpack_nbt_list(d)
                             for x in range(len(nbt)):
                                 tick = self.world.level_wrapper.root_tag['currentTick'].py_int
@@ -11575,7 +11921,7 @@ class ChunkManager:
                         self.level_db.put(k, d['digp_data'])
                         for a, e in d['actorprefix_dict'].items():
                             self.level_db.put(a, e)
-        else:
+        else:  # Java Edition
             region_file_ready = collections.defaultdict(list)
             self.world.level_wrapper.root_tag['Data']['DataVersion'] = IntTag(2860)
             self.world.level_wrapper.root_tag['Data']['Version'] = CompoundTag(
@@ -11668,7 +12014,6 @@ class ChunkManager:
                     self.raw_data_chunks.unload()
 
     def save_loaded_chunks(self, _):
-
         self.apply_selection()
         self.canvas.renderer.render_world.chunk_manager.unload()
         self.canvas.run_operation(lambda: self.renderer(_), "chunks", "Starting...")
@@ -11681,7 +12026,7 @@ class ChunkManager:
         original_digp_actor_keys = {}
         for xx, zz in self.all_chunks:
 
-            chunkkey = self.get_dim_chunkkey(xx, zz)
+            chunkkey = self.get_dim_chunkkey(xx, zz)  # Returns the byte key for the current dimension.
             original_chunk_keys[(xx, zz)] = chunkkey
             chunk_data = {}
             entitiy_data = {}
@@ -11715,7 +12060,6 @@ class ChunkManager:
 
     def java_save(self):
         self.the_chunks()
-        original_chunk_keys = {}
         loaction_dict = collections.defaultdict(list)
         for xx, zz in self.all_chunks:
             rx, rz = chunk_coords_to_region_coords(xx, zz)
@@ -11829,12 +12173,12 @@ class ChunkSaveAndLoad(wx.Frame):
         self.grid_for_outer.Add(self._delete_outer)
         self.grid_for_outer.Add(self._select_outer)
 
-        self.l_range = wx.StaticText(self, label="Set Sub Chunk layer Range(min,max):")
+        self.l_range = wx.StaticText(self, label="Subchunk layers (min, max)")
         self.l_min = wx.StaticText(self, label="  min:")
         self.l_max = wx.StaticText(self, label="  max:")
 
-        self.l_range_Info = wx.StaticText(self, label="overworld=24, end=16, nether=8, Sub chunk is 16x16x16 \n"
-                                                      "overworld range is -4 to 19, nether is 0 to 7 end is 0 to 15 ")
+        self.l_range_Info = wx.StaticText(self, label="Each subchunk measures 16 x 16 x 16 blocks.\n"
+                                                      "Overworld -4 to 19, Nether 0 to 7, End 0 to 15.")
 
         self._range_bottom = wx.TextCtrl(self, size=self.FromDIP(wx.Size(40, 26)))
         self._range_top = wx.TextCtrl(self, size=self.FromDIP(wx.Size(40, 26)))
@@ -11848,7 +12192,7 @@ class ChunkSaveAndLoad(wx.Frame):
         self._toggel_top_down = wx.Button(self, label="Toggle View")
         self._toggel_top_down.Bind(wx.EVT_BUTTON, self.toggel_top_down)
         self.info_label2 = wx.StaticText(self, label="\nPosition loaded chunks\n"
-                                                     "Only Use these Buttons to position chunk")
+                                                     "Use only these buttons to move chunks.")
         self._box_l_and_toggle.Add(self.info_label2)
         self._box_l_and_toggle.Add(self._toggel_top_down)
 
@@ -11880,7 +12224,7 @@ class ChunkSaveAndLoad(wx.Frame):
         self.include_entities.SetValue(True)
         self.include_biome_key = wx.CheckBox(self, label="Include Biome")
         self.include_biome_key.SetValue(True)
-        self._include.Add(self.include_blocks)
+        self._include.Add(self.include_blocks) #include_biome_key
         self._include.Add(self.include_entities)
         self._include.Add(self.include_biome_key)
         self.loaded_sizer.Add(self._include, 0, wx.LEFT, 0)
@@ -11971,7 +12315,6 @@ class MyTreeCtrl(wx.TreeCtrl):
         return self.result
 
     def SaveItemsToList(self, startnode):
-        global lista
         lista = []
 
         def save_func(node, depth):
@@ -12153,7 +12496,6 @@ class SmallEditDialog(wx.Frame):
             self.Layout()
 
     def update_tree(self, evt):
-
         def get_real_nbt(map_list):
             return reduce(operator.getitem, map_list[:-1], self.raw_nbt)
 
@@ -12168,7 +12510,7 @@ class SmallEditDialog(wx.Frame):
             Inventory.update_player_data(self, self.raw_nbt)
 
     def nbt_clean_array_string(self, strr, ntype):
-        import re
+        import re  # Extracts numeric tokens from NBT array text.
         dtyped = {"L": "longs", "B": "bytes", "I": "ints"}
         dtype = dtyped[ntype]
         prog = re.compile(r'(\d*[.-]?\d*)', flags=0)
@@ -12311,7 +12653,7 @@ class SmallEditDialog(wx.Frame):
 
 class NBTEditor(wx.Panel):
     def __init__(self, parent, nbt_data=CompoundTag(), root_tag_name="", callback=None, ):
-
+        # Uses the WANTS_CHARS style so the panel doesn't eat the Return key.
         wx.Panel.__init__(self, parent)
         self.sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.SetSizer(self.sizer)
@@ -12420,7 +12762,7 @@ class NBTEditor(wx.Panel):
                     fcnt = tree.GetChildrenCount(child, 0)
                     if isinstance(tree.GetItemData(first_child), abc.ABCMeta):
                         for x in range(fcnt):
-                            inner_child, cc = tree.GetFirstChild(first_child)
+                            inner_child, cc = tree.GetFirstChild(first_child)  # a loop back
                             if inner_child.IsOk():
                                 temp_comp = CompoundTag()
                                 icnt = tree.GetChildrenCount(first_child, 0)
@@ -12495,7 +12837,7 @@ class NBTEditor(wx.Panel):
                     snbt = snbt[0:C1:] + snbt[C1 + 1::]
                     snbt = snbt[0:C2:] + " " + snbt[C2 + 1::]
             else:
-                snbt = selected_to_snbt(5)
+                snbt = selected_nbt.to_snbt(5)
                 pat = re.compile(r'[A-Za-z0-9._+-:]+(?=":\s)')
                 matchs = pat.finditer(snbt)
                 for i, x in enumerate(matchs):
@@ -12600,6 +12942,7 @@ class NBTEditor(wx.Panel):
         tree.Bind(wx.EVT_RIGHT_DOWN, self.OnRightDown)
         tree.Bind(wx.EVT_LEFT_DOWN, self.OnLeftDown)
 
+        # Binds tree drag events.
         tree.Bind(wx.EVT_TREE_BEGIN_RDRAG, self.OnBeginRightDrag)
         tree.Bind(wx.EVT_TREE_BEGIN_DRAG, self.OnBeginLeftDrag)
         tree.Bind(wx.EVT_TREE_END_DRAG, self.OnEndDrag)
@@ -12640,7 +12983,6 @@ class NBTEditor(wx.Panel):
         evt.Skip()
 
     def tree_right_click(self, evt):
-
         if isinstance(self.tree.GetItemData(evt.GetItem()), tuple):
             tag_name, tag_obj = self.tree.GetItemData(evt.GetItem())
             if type(tag_obj) == abc.ABCMeta:
@@ -12865,39 +13207,41 @@ class NBTEditor(wx.Panel):
         return menu
 
     def OnBeginLeftDrag(self, event):
-
+        '''Allows drag-and-drop for leaf nodes.'''
         event.Allow()
         self.dragType = "left button"
         self.dragItem = event.GetItem()
 
     def OnBeginRightDrag(self, event):
+        '''Allows drag-and-drop for leaf nodes.'''
 
         event.Allow()
         self.dragType = "right button"
         self.dragItem = event.GetItem()
 
     def OnEndDrag(self, event):
-
+        # Ignores drops that do not land on a valid tree item.
         if event.GetItem().IsOk():
             target = event.GetItem()
         else:
             return
-
+        # Ensures this member exists.
         try:
             source = self.dragItem
         except:
             return
-
+        # Prevents dropping an item inside itself.
         if self.tree.ItemIsChildOf(target, source):
             self.tree.Unselect()
             return
 
+        # Gets the target's parent's ID
         targetparent = self.tree.GetItemParent(target)
         if not targetparent.IsOk():
             targetparent = self.tree.GetRootItem()
 
         def MoveHere(event):
-
+            # Captures the source nodes before moving them.
             save = self.tree.SaveItemsToList(source)
 
             self.tree.Delete(source)
@@ -12907,7 +13251,7 @@ class NBTEditor(wx.Panel):
                 self.tree.SelectItem(item)
 
         def CopyHere(event):
-
+            # Copies source nodes without deleting them.
             save = self.tree.SaveItemsToList(source)
             newitems = self.tree.InsertItemsFromList(save, target)
             self.tree.UnselectAll()
@@ -12915,12 +13259,14 @@ class NBTEditor(wx.Panel):
                 self.tree.SelectItem(item)
 
         def InsertInToThisGroup(event):
-
+            # Captures source nodes before moving them into this group.
             save = self.tree.SaveItemsToList(source)
             self.tree.Delete(source)
             newitems = self.tree.InsertItemsFromList(save, target)
             for item in newitems:
                 self.tree.SelectItem(item)
+
+        # ---------------------------------------
 
         if self.tree.GetItemData(target) and self.dragType == "right button":
             menu = wx.Menu()
@@ -12939,14 +13285,12 @@ class NBTEditor(wx.Panel):
                 MoveHere(None)
 
     def OnLeftDown(self, event):
-
         pt = event.GetPosition();
         item, flags = self.tree.HitTest(pt)
         self.tree.SelectItem(item)
         event.Skip()
 
     def OnRightDown(self, event):
-
         pt = event.GetPosition();
         item, flags = self.tree.HitTest(pt)
         self.tree.SelectItem(item)
@@ -13002,6 +13346,7 @@ class Inventory(wx.Frame):
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer)
 
+        # Other methods access these named sizers when updating the layout.
         self.top_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.side_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.bottom_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -13071,6 +13416,7 @@ class Inventory(wx.Frame):
             self._content_pad,
         )
 
+        # Hidden controls remain available to methods that reference them.
         self.info_list = wx.StaticText(self, label="")
         self.info_list.Hide()
         self.blank = wx.StaticText(self, label="")
@@ -13093,7 +13439,7 @@ class Inventory(wx.Frame):
             self.get_player_data()
 
         self.SetMinSize(self.FromDIP(wx.Size(500, 350)))
-
+        # Gives the NBT tree a stable initial viewport before the first move.
         self.SetClientSize(self.FromDIP(wx.Size(680, 480)))
         self.Layout()
         self.Thaw()
@@ -13168,14 +13514,12 @@ class Inventory(wx.Frame):
             tree = self_.nbt_editor_instance.tree
             index = 0
             p_type = None
-            the_sib_items = None
             nbt_path_keys = []
             if isinstance(tree.GetItemData(child), tuple):
                 name, data = tree.GetItemData(child)
                 nbt_path_keys.append(name)
             sibl = tree.GetItemParent(child)
             while sibl.IsOk():
-                the_sib_items = sibl
                 if isinstance(tree.GetItemData(sibl), tuple):
                     p_type = type(tree.GetItemData(sibl)[1])
                 else:
@@ -13257,7 +13601,6 @@ class Inventory(wx.Frame):
         first_c, c = self_.nbt_editor_instance.tree.GetFirstChild(root)
 
         def re_expand(item):
-
             if item.IsOk():
                 i_c = self_.nbt_editor_instance.tree.GetChildrenCount(item)
                 f_ic, cc_i = self_.nbt_editor_instance.tree.GetFirstChild(item)
@@ -13280,7 +13623,6 @@ class Inventory(wx.Frame):
         self.Close()
 
     def get_player_data(self):
-
         setdata = self._structlist.GetStringSelection()
         enS = setdata.encode("utf-8")
         try:
@@ -13305,7 +13647,7 @@ class Inventory(wx.Frame):
             self.Layout()
             self.Thaw()
         except:
-            self.Onmsgbox("Cant Find Local Player", "Open locally In Minecraft to regenerate the player.")
+            self.Onmsgbox("Could Not Load Player", "If the local player is missing, open the world in Minecraft to recreate the player record.")
 
     def Onmsgbox(self, caption, message):
         wx.MessageBox(message, caption, wx.OK | wx.ICON_INFORMATION)
@@ -13323,7 +13665,7 @@ class Inventory(wx.Frame):
                 rawdata = self.nbt_dic_list.save_to(compressed=False, little_endian=True) \
                     .replace(b'\x07\n\x00StorageKey\x08\x00\x00\x00', b'\x08\n\x00StorageKey\x08\x00')
                 self.level_db.put(theKey, rawdata)
-                self.Onmsgbox("Saved", f"All went well")
+                self.Onmsgbox("Saved", f"Player data was saved.")
             except Exception as e:
                 self.Onmsgbox("Error", f"Something went wrong: {e}")
 
@@ -13344,7 +13686,7 @@ class Inventory(wx.Frame):
                 path_to = self.world.level_wrapper.path + "/PlayersData/" + s_player + ".dat"
             with open(path_to, "wb") as dat:
                 dat.write(nbt_file)
-            self.Onmsgbox("Saved", f"All went well")
+            self.Onmsgbox("Saved", f"Player data was saved.")
 
     def export_snbt(self, _):
         data = self.nbt_editor_instance.build_to(_, "raw")
@@ -13374,7 +13716,8 @@ class Inventory(wx.Frame):
         self.Thaw()
 
     def remove_player(self, _):
-
+        # Requires an explicit OK result before modifying player data. Closing
+        # the dialog or choosing Cancel does not initiate a write / delete.
         selected_player = self._structlist.GetStringSelection()
         if not selected_player:
             wx.MessageBox("Select a player before removing one.",
@@ -13383,7 +13726,8 @@ class Inventory(wx.Frame):
 
         platform = self.world.level_wrapper.platform
         if platform != "bedrock" and selected_player == '~local_player':
-
+            # Java Edition local-player data lives in level.dat rather than a removable
+            # player-data file, so local-player deletion is prohibited.
             wx.MessageBox("The local player cannot be removed with this tool.",
                           "Remove Player Unavailable", wx.OK | wx.ICON_INFORMATION, self)
             return
@@ -13462,6 +13806,7 @@ class Inventory(wx.Frame):
                 self._sizer.Add(self.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self._content_pad)
                 self.Layout()
                 self.Thaw()
+                ##################################################################################################
 
     def java_setup(self):
         players = []
@@ -13508,7 +13853,7 @@ class RandomFiller(wx.Frame):
                                             size=self.FromDIP(wx.Size(245, 215)))
         self.keep_list_txt = wx.TextCtrl(self, style=wx.TE_MULTILINE | wx.TE_BESTWRAP,
                                          size=self.FromDIP(wx.Size(245, 215)))
-        self.replace = wx.CheckBox(self, label="Replace Blocks Mode( default fill )")
+        self.replace = wx.CheckBox(self, label="Replace blocks (default is fill)")
         self._run_buttonA = wx.Button(self, label="Apply")
         self._run_buttonA.Bind(wx.EVT_BUTTON, self._apply_changes)
 
@@ -13538,7 +13883,6 @@ class RandomFiller(wx.Frame):
         self.Thaw()
 
     def set_block(self, event, data, toggle):
-
         x, y, z = self.canvas.selection.selection_group.min
         block, enty = self.world.get_version_block(x, y, z, self.canvas.dimension,
                                                    (self.world.level_wrapper.platform,
@@ -13584,7 +13928,6 @@ class RandomFiller(wx.Frame):
             force_blockstate=False,
             namespace=self.chosen_name_space,
             *([self.chosen_platform]),
-
             show_pick_block=False
         )
 
@@ -13629,12 +13972,10 @@ class RandomFiller(wx.Frame):
         self.textSearch.SetValue(self._block_define.block_name + " ")
 
     def copy_to_replace(self, _):
-
         self.replace_list_txt.SetValue(self.replace_list_txt.GetValue() +
                                        self.block_prop.GetValue() + '\n')
 
     def copy_to_keep(self, _):
-
         self.keep_list_txt.SetValue(self.keep_list_txt.GetValue() +
                                     self.block_prop.GetValue() + '\n')
 
@@ -13661,7 +14002,7 @@ class RandomFiller(wx.Frame):
         self.canvas.run_operation(self._run_job)
 
     def _run_job(self):
-        import random
+        import random  # Shuffles the order of block replacement choices.
         platform = self.world.level_wrapper.platform
         version = self.world.level_wrapper.version
 
@@ -13783,7 +14124,7 @@ class ShapePainter(wx.Frame):
         self.move_boxs_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.font = wx.Font(16, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
 
-        self.staus_pause_pointer = wx.StaticText(self, label="Press P To Pause Pointer")
+        self.staus_pause_pointer = wx.StaticText(self, label="Press P to pause the pointer")
         self.staus_pause_pointer.SetFont(self.font)
         self.staus_pause_pointer.SetForegroundColour((11, 220, 11))
         self._sizer.Add(self.options_sizer, 0, wx.LEFT | wx.RIGHT | wx.TOP, pad)
@@ -13828,6 +14169,7 @@ class ShapePainter(wx.Frame):
             axis.Bind(wx.EVT_SPINCTRL, self._axis_on_change)
             axis.Bind(wx.EVT_TEXT, self._axis_on_change)
 
+        # Two balanced rows keep the Size / Y / X / Z fields inside the window.
         for label, spinner in ((self.l_int_size, self.int_size),
                                (self.l_int_y, self.int_y),
                                (self.l_int_x, self.int_x),
@@ -13871,7 +14213,6 @@ class ShapePainter(wx.Frame):
 
     @property
     def wx_add_options(self) -> Tuple[int, ...]:
-
         return (0,)
 
     def _cls(self):
@@ -13893,7 +14234,7 @@ class ShapePainter(wx.Frame):
             self._refresh_brush_from_controls()
 
     def _refresh_brush_from_controls(self):
-
+        # Regenerates at the last valid pointer position without moving or writing blocks.
         if not self._pause_pointer or not (self._is_enabled or self.click):
             return
         if len(self.point_evt) != 3:
@@ -13995,7 +14336,7 @@ class ShapePainter(wx.Frame):
             for (x, y, z), sel_box in area.items():
                 if sel_box:
                     yield SelectionBox((x - 1, y - 1, z - 1), (x, y, z))
-        elif self.options.GetSelection() == 3:
+        elif self.options.GetSelection() == 3:  # upright pyramid
             x, y, z = self.location_last
             sg = []
 
@@ -14009,7 +14350,7 @@ class ShapePainter(wx.Frame):
 
             for s in sg:
                 yield SelectionBox(s[0], s[1])
-        elif self.options.GetSelection() == 4:
+        elif self.options.GetSelection() == 4:  # upsidedown pyramid
             x, y, z = self.location_last
             sg = []
 
@@ -14022,18 +14363,19 @@ class ShapePainter(wx.Frame):
 
             for s in sg:
                 yield SelectionBox(s[0], s[1])
-        elif self.options.GetSelection() == 5:
+        elif self.options.GetSelection() == 5:  # Dome
             circle_size = self.int_size.GetValue()
             radius = circle_size // 2
             xx, yy, zz = self.location_last
 
+            # Generates selection boxes for the dome
             for x in range(xx - radius, xx + radius + 1):
-                for y in range(yy, yy + radius + 1):
+                for y in range(yy, yy + radius + 1):  # Iterates over only half the height
                     for z in range(zz - radius, zz + radius + 1):
-
+                        # Checks if the point is within the dome's surface
                         distance_squared = (x - xx) ** 2 + (y - yy) ** 2 + (z - zz) ** 2
                         if abs(distance_squared - radius ** 2) < radius:
-
+                            # Creates a box around the current point
                             min_x = x - 1
                             max_x = x
                             min_y = y - 1
@@ -14041,18 +14383,19 @@ class ShapePainter(wx.Frame):
                             min_z = z - 1
                             max_z = z
                             yield SelectionBox((min_x, min_y, min_z), (max_x, max_y, max_z))
-        elif self.options.GetSelection() == 6:
+        elif self.options.GetSelection() == 6:  # Bowl
             circle_size = self.int_size.GetValue()
             radius = circle_size // 2
             xx, yy, zz = self.location_last
 
+            # Generates selection boxes for the upside-down dome
             for x in range(xx - radius, xx + radius + 1):
-                for y in range(yy - radius, yy + 1):
+                for y in range(yy - radius, yy + 1):  # Iterates over only half the height in reverse
                     for z in range(zz - radius, zz + radius + 1):
-
+                        # Checks if the point is within the dome's surface
                         distance_squared = (x - xx) ** 2 + (y - yy) ** 2 + (z - zz) ** 2
                         if abs(distance_squared - radius ** 2) < radius:
-
+                            # Creates a box around the current point
                             min_x = x - 1
                             max_x = x
                             min_y = y - 1
@@ -14061,7 +14404,7 @@ class ShapePainter(wx.Frame):
                             max_z = z
                             yield SelectionBox((min_x, min_y, min_z), (max_x, max_y, max_z))
 
-        elif self.options.GetSelection() == 7:
+        elif self.options.GetSelection() == 7:  # walls
             length_x = self.int_x.GetValue()
             length_y = self.int_y.GetValue()
             length_z = self.int_z.GetValue()
@@ -14069,10 +14412,10 @@ class ShapePainter(wx.Frame):
             for x in range(xx, xx + length_x):
                 for y in range(yy, yy + length_y):
                     for z in range(zz, zz + length_z):
-
+                        # Skips the top and bottom faces.
                         if y == yy or y == yy + length_y - 1:
                             continue
-
+                        # Checks if the block is part of the walls with the given thickness
                         if (x < xx + size or x >= xx + length_x - size or
                                 z < zz + size or z >= zz + length_z - size):
                             min_x = x
@@ -14083,11 +14426,10 @@ class ShapePainter(wx.Frame):
                             max_z = z + 1
                             yield SelectionBox((min_x, min_y, min_z), (max_x, max_y, max_z))
                         else:
-
+                            # Collects the interior blocks
                             middle_area.append((x, y, z))
 
     def _on_pointer_change(self, evt: PointChangeEvent):
-
         if self._pause_pointer:
             if self._is_enabled or self.click:
                 x, y, z = evt.point
@@ -14128,7 +14470,6 @@ class ShapePainter(wx.Frame):
             chunk.changed = True
 
     def mouse_click(self, event):
-
         blocks = self.canvas.selection.selection_group.merge_boxes().blocks
         if self.location_current != self.location_last:
             self.location_current = self.location_last
@@ -14137,11 +14478,13 @@ class ShapePainter(wx.Frame):
             platform = self.world.level_wrapper.platform
             world_version = self.world.level_wrapper.version
 
+            # Places the new block and entity at the selected locations.
             for xx, yy, zz in blocks:
                 self.world.set_version_block(int(xx), int(yy), int(zz), self.canvas.dimension,
                                              (platform, world_version),
                                              newblock, newEntity)
 
+            # Rebuilds the world renderer.
             self.canvas.renderer.render_world.rebuild_changed()
         event.Skip()
 
@@ -14159,7 +14502,6 @@ class ShapePainter(wx.Frame):
         event.Skip()
 
     def key_down_event(self, evt):
-
         if evt.GetKeyCode() == 332 or evt.GetKeyCode() == 315:
             fake_event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
             fake_event.SetEventObject(self._north)
@@ -14196,7 +14538,7 @@ class ShapePainter(wx.Frame):
             if self._pause_pointer:
                 self._sizer.Hide(self.move_boxs_sizer, recursive=True)
                 self._sizer.Layout()
-                self.staus_pause_pointer.SetLabelText('Press P To Pause Pointer')
+                self.staus_pause_pointer.SetLabelText('Press P to pause the pointer')
                 self.staus_pause_pointer.SetForegroundColour((11, 220, 11))
                 try:
 
@@ -14208,12 +14550,11 @@ class ShapePainter(wx.Frame):
                 self._sizer.Show(self.move_boxs_sizer, recursive=False)
                 self._sizer.Layout()
 
-                self.staus_pause_pointer.SetLabelText('Press P To UnPause Pointer')
+                self.staus_pause_pointer.SetLabelText('Press P to resume the pointer')
                 self.staus_pause_pointer.SetForegroundColour((220, 111, 11))
         evt.Skip()
 
     def bind_events(self):
-
         self.timer = wx.Timer(self.canvas)
         self.canvas.Bind(wx.EVT_KEY_DOWN, self.key_down_event)
         self.canvas.Bind(wx.EVT_LEFT_DOWN, self.mouse_tog_on)
@@ -14280,7 +14621,6 @@ class ShapePainter(wx.Frame):
         return OnClick
 
     def _boxNorth(self, v):
-
         def OnClick(event):
             sgs = []
             for box in self.canvas.selection.selection_group.selection_boxes:
@@ -14306,7 +14646,6 @@ class ShapePainter(wx.Frame):
         return OnClick
 
     def _boxEast(self, v):
-
         def OnClick(event):
             sgs = []
             for box in self.canvas.selection.selection_group.selection_boxes:
@@ -14414,7 +14753,7 @@ class MaterialCounter(wx.Frame):
         )
 
         self.SetMinSize(self.FromDIP(wx.Size(380, 300)))
-
+        # Establishes the initial text viewport before the first native show / move event.
         self.SetClientSize(self.FromDIP(wx.Size(400, 340)))
         self.Layout()
         self.CentreOnParent()
@@ -14449,6 +14788,7 @@ class MaterialCounter(wx.Frame):
 
     @staticmethod
     def _non_overlapping_boxes(boxes):
+        """Returns disjoint selection regions so each selected block is counted once."""
         result = []
         for box in boxes:
             if not box.volume:
@@ -14463,12 +14803,14 @@ class MaterialCounter(wx.Frame):
 
     @staticmethod
     def _material_label(block):
+        """Returns the material label using the existing block properties."""
         properties = block.properties
         label = str(properties.get('material')).replace('None', '')
         label += str(properties.get('plant_type')).replace('None', '')
         return (label + ' ' if label else '') + block.base_name
 
     def _count_bedrock_materials(self, boxes, dimension, version):
+        """Counts selected block states in batches and preserves their first-seen order."""
         get_chunk = self.world.get_chunk
         get_block = self.world.get_version_block
         size = self.world.sub_chunk_size
@@ -14484,6 +14826,7 @@ class MaterialCounter(wx.Frame):
                 array = numpy.asarray(chunk.blocks[region.chunk_slice(cx, cz, size)])
                 flat = array.ravel()
                 origin = region.min
+                # Separates block entities from shared palette states so their data is included in translation.
                 entity_positions = [pos for pos in chunk.block_entities.keys() if pos in region]
                 if entity_positions:
                     mask = numpy.ones(flat.size, dtype=bool)
@@ -14495,6 +14838,7 @@ class MaterialCounter(wx.Frame):
                     first = indices[first]
                 else:
                     _, first, counts = numpy.unique(flat, return_index=True, return_counts=True)
+                # Resolves one representative of each state through the existing version lookup.
                 for index, count in zip(first, counts):
                     offset = numpy.unravel_index(int(index), array.shape)
                     position = tuple(start + int(delta) for start, delta in zip(origin, offset))
@@ -14514,6 +14858,7 @@ class MaterialCounter(wx.Frame):
         return dict(sorted(materials.items(), key=lambda item: first_positions[item[0]]))
 
     def _result_rows(self):
+        """Returns the displayed material labels and counts in the selected order."""
         rows = [(name, count) for name, count in self._materials.items()
                 if self._include_air.GetValue() or name not in ('air', 'cave_air', 'void_air')]
         if self._readable_names.GetValue():
@@ -14528,6 +14873,7 @@ class MaterialCounter(wx.Frame):
         return rows
 
     def _update_output(self, _=None):
+        """Updates the output from the counted materials without reading the world again."""
         rows = self._result_rows()
         if self._show_groups.GetValue():
             text = ''.join(f"{name} {count} ({count // 64} x 64 + {count % 64})\n" for name, count in rows)
@@ -14536,6 +14882,7 @@ class MaterialCounter(wx.Frame):
         self.text.SetValue(text)
 
     def _export_results(self, _):
+        """Exports the displayed material counts as text or CSV."""
         import csv
 
         with wx.FileDialog(
@@ -14576,7 +14923,6 @@ class ExportImportCostomDialog(wx.Dialog):
 
     def InitUI(self, *ar):
         if len(ar) > 0:
-            print(ar)
             if ar[0] == 1:
                 self.Export()
             if ar[0] == 2:
@@ -14590,7 +14936,7 @@ class ExportImportCostomDialog(wx.Dialog):
         static_box_sizer = wx.StaticBoxSizer(static_box, orient=wx.VERTICAL)
         static_box.SetLabel('Select Export Type:')
         self.selected_chunks = wx.RadioButton(panel, label='Selected Chunks .snbt list')
-        self.all_chunks = wx.RadioButton(panel, label='ALL Chunks .snbt list')
+        self.all_chunks = wx.RadioButton(panel, label='All Chunks .snbt list')
         self.nbt_file_option = wx.RadioButton(panel, label='NBT Structure File')
         self.all_entities_nbt = wx.RadioButton(panel, label='All NBT (Unavailable)')
         static_box_sizer.Add(self.selected_chunks)
@@ -14633,7 +14979,7 @@ class ExportImportCostomDialog(wx.Dialog):
         static_box = wx.StaticBox(panel)
         static_box.SetLabel('Select Import Type:')
         static_box_sizer = wx.StaticBoxSizer(static_box, orient=wx.VERTICAL)
-        self.list = wx.RadioButton(panel, label='A Entitie .snbt list to world')
+        self.list = wx.RadioButton(panel, label='Import entities from an .snbt list')
         self.nbt_file = wx.RadioButton(panel, label='NBT Structure File')
         self.ms_file = wx.RadioButton(panel, label='Open and Add Entities to MCStructure File')
         self.ms_file.SetToolTip("Retrieves entities from the location where they were created. Entities that are no "
@@ -14671,29 +15017,151 @@ class ExportImportCostomDialog(wx.Dialog):
             self.okButton.SetLabel(self.ms_file.GetLabel())
 
     def OnClose(self, e):
-        self.Destroy()
+        self.EndModal(wx.ID_OK)
 
     def OnCancelIM(self, e):
-        self.ms_file.SetValue(False)
-        self.nbt_file.SetValue(False)
-        self.list.SetValue(False)
-        self.Destroy()
+        self.EndModal(wx.ID_CANCEL)
 
     def OnCancelEX(self, e):
-        self.selected_chunks.SetValue(False)
-        self.all_chunks.SetValue(False)
-        self.nbt_file_option.SetValue(False)
-        self.all_entities_nbt.SetValue(False)
-        self.Destroy()
+        self.EndModal(wx.ID_CANCEL)
+
+
+def _entity_file_mode(kind, java=False):
+    """Reads the selected radio button before destroying the dialog."""
+    names = (("selected_chunks", "all_chunks", "nbt_file_option", "all_entities_nbt")
+             if kind == 1 else ("list", "nbt_file", "ms_file"))
+    with ExportImportCostomDialog(None) as dialog:
+        dialog.InitUI(kind)
+        if java and kind == 2:
+            dialog.ms_file.SetLabel("Select the original MCStructure area")
+            dialog.ms_file.SetToolTip("Selects the saved area without changing the file.")
+            dialog.Fit()
+        if dialog.ShowModal() == wx.ID_OK:
+            return next((name for name in names if getattr(dialog, name).GetValue()), None)
+    return None
+
+
+def _export_structure(editor):
+    """Writes each block with its actual relative position and a shared palette entry."""
+    group = editor.canvas.selection.selection_group
+    if not group:
+        EntitiePlugin.Onmsgbox(editor, "No Selection", "Select a structure to export first.")
+        return
+    box = group.to_box()
+    include_air = not EntitiePlugin.con_boc(editor, "Air Blocks", "Include air blocks?")
+    blocks = ListTag()
+    palette = ListTag()
+    states = {}
+    total = math.prod(int(n) for n in box.shape)
+    if not total:
+        return
+    with wx.ProgressDialog("Saving Blocks", "Preparing structure", maximum=100,
+                           style=wx.PD_AUTO_HIDE | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME) as progress:
+        for i, point in enumerate(box):
+            if i % max(1, total // 100) == 0:
+                if not progress.Update(i * 100 // total, f"Saving block {i + 1} of {total}")[0]:
+                    return
+            block, entity = editor.world.get_version_block(*point, editor.canvas.dimension, ("java", (1, 18, 0)))
+            if not include_air and block.namespaced_name == 'minecraft:air':
+                continue
+            state = (block.namespaced_name, str(block.properties))
+            if state not in states:
+                states[state] = len(palette)
+                palette.append(CompoundTag({'Name': StringTag(block.namespaced_name),
+                                            'Properties': CompoundTag(block.properties)}))
+            pos = ListTag([IntTag(int(v) - int(low)) for v, low in zip(point, box.min)])
+            item = CompoundTag({'pos': pos, 'state': IntTag(states[state])})
+            if entity is not None:
+                item['nbt'] = copy.deepcopy(entity.nbt.compound)
+            blocks.append(item)
+        entities = editor.get_entities_nbt()
+        progress.Update(100, "Finished")
+    data = CompoundTag({'blocks': blocks, 'palette': palette, 'entities': entities,
+                        'size': ListTag([IntTag(int(n)) for n in box.shape]), 'DataVersion': IntTag(2975)})
+    with wx.FileDialog(editor, "Save NBT Structure", "", "", "NBT files (*.nbt)|*.nbt",
+                       wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as dialog:
+        if dialog.ShowModal() != wx.ID_OK:
+            return
+        path = dialog.GetPath()
+    if not path.lower().endswith('.nbt'):
+        path += '.nbt'
+    Path(path).write_bytes(data.save_to(compressed=True, little_endian=False))
+    EntitiePlugin.Onmsgbox(editor, "Structure Saved", "Saved the selected structure.")
+
+
+def _structure_contents(root, origin, include_air, position_type):
+    """Resolves the shared palette and moves relative positions to the selected origin."""
+    blocks = []
+    for entry in root['blocks']:
+        if len(entry['pos']) != 3:
+            raise ValueError("A block position needs three coordinates.")
+        index = int(entry['state'])
+        if not 0 <= index < len(root['palette']):
+            raise ValueError("A block refers to a missing palette entry.")
+        state = root['palette'][index]
+        name = state['Name'].py_str
+        if not include_air and name == 'minecraft:air':
+            continue
+        namespace, base = name.split(':', 1)
+        pos = tuple(int(a) + int(b) for a, b in zip(origin, entry['pos']))
+        block = Block(namespace, base, dict(state.get('Properties', {})))
+        entity = None
+        if 'nbt' in entry:
+            tag = entry['nbt']
+            identifier = str(tag.get('id', name))
+            kind, _, label = identifier.partition(':')
+            entity = BlockEntity(kind if label else namespace, label or kind, *pos, NamedTag(tag))
+        blocks.append((pos, block, entity))
+
+    entities = []
+    for entry in root.get('entities', ()):
+        if 'nbt' not in entry:
+            continue
+        if len(entry['pos']) != 3:
+            raise ValueError("An entity position needs three coordinates.")
+        pos = [position_type(float(a) + float(b)) for a, b in zip(origin, entry['pos'])]
+        entity = copy.deepcopy(entry['nbt'])
+        entity['Pos'] = ListTag(pos)
+        entities.append(entity)
+    return blocks, entities
+
+
+def _import_structure(editor, position_type):
+    """Loads a structure file and places blocks relative to the start of the selection."""
+    with wx.FileDialog(editor, "Load NBT Structure", "", "", "NBT files (*.nbt)|*.nbt", wx.FD_OPEN) as dialog:
+        if dialog.ShowModal() != wx.ID_OK:
+            return False
+        path = dialog.GetPath()
+    if not editor.canvas.selection.selection_group:
+        EntitiePlugin.Onmsgbox(editor, "No Selection", "Select a starting point for the structure first.")
+        return False
+    origin = editor.canvas.selection.selection_group.min
+    root = load(path, compressed=True, little_endian=False).compound
+    include_air = not EntitiePlugin.con_boc(editor, "Air Blocks", "Include air blocks?")
+    blocks, entities = _structure_contents(root, origin, include_air, position_type)
+    if entities and EntitiePlugin.important_question(editor) is False:
+        return False
+    dimension = editor.canvas.dimension
+    for pos, block, entity in blocks:
+        editor.world.set_version_block(*pos, dimension, ("java", (1, 18, 0)), block, entity)
+    if blocks:
+        x, _, z = blocks[0][0]
+        editor.canvas.run_operation(lambda: editor._refresh_chunk_now(dimension, editor.world, x, z))
+    if entities:
+        editor.world.save()
+        editor.set_entities_nbt(entities)
+    return True
+
 
 class BedRock(wx.Panel):
-    def __init__(self):
+    def __init__(self, parent=None):
         super().__init__()
+        if parent is not None:
+            self.Create(parent)
         self.actors = collections.defaultdict(list)
         self.digp = collections.defaultdict(list)
 
     def get_raw_data_new_version(self, is_export=False, all_enty=False):
-
         self.get_all_flag = all_enty
         self.EntyData = []
         self.Key_tracker = []
@@ -14703,9 +15171,9 @@ class BedRock(wx.Panel):
         dim = struct.unpack("<i", self.get_dim_value())[0]
         exclude_filter = self.exclude_filter.GetValue().split(",")
         include_filter = self.include_filter.GetValue().split(",")
-        if all_enty:
+        if all_enty and not is_export:
             self.canvas.selection.set_selection_group(SelectionGroup([]))
-        if self.canvas.selection.selection_group:
+        if not all_enty and self.canvas.selection.selection_group:
             search_chunks = select_chunks
         else:
             search_chunks = all_chunks
@@ -14727,24 +15195,12 @@ class BedRock(wx.Panel):
                             custom_name = ''
                             if nbt_.get("CustomName"):
                                 custom_name = str(nbt_['CustomName'])
-                            print(custom_name)
-
-                            if exclude_filter != [''] or include_filter != ['']:
-                                if name not in exclude_filter and exclude_filter != ['']:
-                                    self.lstOfE.append(name + ":" + custom_name)
-                                    self.EntyData.append(nbt_.to_snbt(1))
-                                    self.Key_tracker.append(x)
-                                for f in include_filter:
-                                    if f in name:
-                                        self.lstOfE.append(name + ":" + custom_name)
-                                        self.EntyData.append(nbt_.to_snbt(1))
-                                        self.Key_tracker.append(x)
-                            else:
+                            if name not in exclude_filter and (
+                                    include_filter == [''] or any(f and f in name for f in include_filter)):
                                 self.lstOfE.append(name + ":" + custom_name)
                                 self.EntyData.append(nbt_.to_snbt(1))
                                 self.Key_tracker.append(x)
         if is_export:
-
             return self.EntyData
         if len(self.EntyData) > 0:
             zipped_lists = zip(self.lstOfE, self.EntyData, self.Key_tracker)
@@ -14753,13 +15209,19 @@ class BedRock(wx.Panel):
             self.lstOfE, self.EntyData, self.Key_tracker = [list(tuple) for tuple in tuples]
 
         if len(self.lstOfE) == 0:
-            EntitiePlugin.Onmsgbox(self, "No Entities", "No Entities were found within the selecton")
+            EntitiePlugin.Onmsgbox(self, "No Entities", "No entities were found in the selection.")
         else:
             return self.EntyData, self.lstOfE
 
     def delete_un_or_selected_entities(self, event, unseleted):
-        res = EntitiePlugin.important_question(self)
-        if res == False:
+        if not self.canvas.selection.selection_group:
+            if not unseleted:
+                EntitiePlugin.Onmsgbox(self, "No Selection", "Select chunks before deleting their entities.")
+                return
+            if EntitiePlugin.con_boc(self, "No Selection",
+                                     f"Delete all entities in {self.canvas.dimension}? This cannot be undone."):
+                return
+        if EntitiePlugin.important_question(self) is False:
             return
         selection = self.canvas.selection.selection_group
         try:
@@ -14767,50 +15229,36 @@ class BedRock(wx.Panel):
             for c in chunks:
                 self.world.get_chunk(c[0], c[1], self.canvas.dimension)
         except ChunkDoesNotExist:
-            responce = EntitiePlugin.con_boc(self, "Chuck Error", "Empty chunk selected, \n Continue any Ways?")
+            responce = EntitiePlugin.con_boc(self, "Missing Chunk", "The selection includes a missing chunk.\nContinue anyway?")
             if responce:
                 print("Exiting")
                 return
             else:
                 pass
-        if "[((0, 0, 0), (0, 0, 0))]" == str(selection):
-            responce = EntitiePlugin.con_boc(self, "No selection",
-                                             "All Entities will be deleted in " + str(
-                                                 self.canvas.dimension) + " \n Continue?")
-            if responce:
-                print("Exiting")
-                return
-        sel_res_text = ''
         if unseleted:
             all_chunks = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
-            selected = self.canvas.selection.selection_group.chunk_locations()
+            selected = set(self.canvas.selection.selection_group.chunk_locations())
             sel_res_text = "Unselected"
-        else:
+        else:  # Uses the selected-chunk path.
             all_chunks = self.canvas.selection.selection_group.chunk_locations()
             selected = []
             sel_res_text = "Selected"
         if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
-            self._load_entitie_data(event, False, True)
             prefixList = []
-            tempPreKe = []
-            d = b''
             pdig_to_delete = []
             for ch in all_chunks:
                 if ch not in selected:
-                    cx, cz = ch[0].to_bytes(4, 'little', signed=True), ch[1].to_bytes(4, 'little', signed=True)
-                    if 'minecraft:the_end' in self.canvas.dimension:
-                        d = int(2).to_bytes(4, 'little', signed=True)
-                    elif 'minecraft:the_nether' in self.canvas.dimension:
-                        d = int(1).to_bytes(4, 'little', signed=True)
-                    key = b'digp' + cx + cz + d
+                    key = self.build_digp_chunk_key(*ch)
                     try:
-                        if self.level_db.get(key):
-                            data = self.level_db.get(key)
-                            for CntB in range(0, len(data), 8):
+                        data = self.level_db.get(key)
+                        if len(data) % 8:
+                            raise ValueError("The chunk has an incomplete entity index.")
+                        if data:
+                            for CntB in range(0, len(data), 8):  # Builds a list of eight-byte actor prefixes.
                                 prefixList.append(b'actorprefix' + data[CntB:CntB + 8])
                             pdig_to_delete.append(key)
-                    except KeyError as e:
-                        print(f"Chunk entity digest key was not found: {key!r}")
+                    except KeyError:
+                        continue
 
             for pkey in prefixList:
                 self.level_db.delete(pkey)
@@ -14824,255 +15272,47 @@ class BedRock(wx.Panel):
                     self.world.level_wrapper.put_raw_chunk_data(x, z, raw, self.canvas.dimension)
 
         self.world.save()
-        self._set_list_of_actors_digp
         self._load_entitie_data(event, False, False)
-        EntitiePlugin.Onmsgbox(self, "Deleted ", f"Entities from {sel_res_text}")
+        EntitiePlugin.Onmsgbox(self, "Entities Deleted", f"Removed entities from {sel_res_text.lower()} chunks.")
 
     def _export_ALL_nbt(self, _):
         wx.MessageBox("Exporting all entities as one NBT file is unavailable.", "Export Unavailable", wx.OK | wx.ICON_INFORMATION)
 
     def _exp_entitie_data(self, _):
-        dlg = ExportImportCostomDialog(None)
-        dlg.InitUI(1)
-        res = dlg.ShowModal()
-        if dlg.selected_chunks.GetValue():
+        mode = _entity_file_mode(1)
+        if mode == "selected_chunks" and not self.canvas.selection.selection_group:
+            EntitiePlugin.Onmsgbox(self, 'No Selection', 'Select chunks to export first.')
+            return
+        if mode == "selected_chunks":
             select_chunks = self.canvas.selection.selection_group.chunk_locations()
-        elif dlg.all_chunks.GetValue():
+        elif mode == "all_chunks":
             select_chunks = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
-        elif dlg.all_entities_nbt.GetValue():
+        elif mode == "all_entities_nbt":
             self._export_ALL_nbt(_)
             return
-        elif dlg.nbt_file_option.GetValue():
+        elif mode == "nbt_file_option":
             self._export_nbt(_)
             return
         else:
             return
 
-        snbt_list = b''
-        world = self.world
-        dimension = self.canvas.dimension
-        selection = self.canvas.selection.selection_group
-        snbt_line_list = ""
-        dim = struct.unpack("<i", self.get_dim_value())[0]
-        if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
-            if self.canvas.selection.selection_group.selection_boxes == ():
-                responce = EntitiePlugin.con_boc(self, "Backup: ",
-                                                 "No selection, This will back up all Entities within this Dim:\n"
-                                                 + self.canvas.dimension)
-                if responce:
-                    return
-
-            else:
-                responce = EntitiePlugin.con_boc(self, "Backup",
-                                                 "This will back up all entities within the current selection: " + str(
-                                                     self.canvas.selection.selection_group))
-                if responce == True:
-                    return
-            listOfent = self.get_raw_data_new_version(True)
-            if len(listOfent) > 0:
-
-                for data in listOfent:
-                    format = from_snbt(data)
-                    snbt_line_list += format.to_snbt() + "\n"
-                responce = EntitiePlugin.save_entities_export(self, snbt_line_list)
-                if responce == True:
-                    EntitiePlugin.Onmsgbox(self, "Export Complete", "No Erros were detected")
-                else:
-                    EntitiePlugin.Onmsgbox(self, "Cancel", "Canceled or something went wrong")
-                return
-        else:
-            ent = {}
-            chunks = select_chunks
-            byteCount = 0
-            snbb = []
-            self.EntyData.clear()
-            for count, (cx, cz) in enumerate(chunks):
-                chunk = self.world.level_wrapper.get_raw_chunk_data(cx, cz, self.canvas.dimension)
-                if chunk.get(b'2'):
-                    max = len(chunk[b'2'])
-                    pointer = 0
-                    while pointer < max:
-                        EntyD, p = load(chunk[b'2'][pointer:], little_endian=True, offset=True)
-                        pointer += p
-                        self.EntyData.append(EntyD)
-
-            if len(self.EntyData) > 0:
-                for elist in self.EntyData:
-                    snbt_line_list += elist.to_snbt() + "\n"
-
-        res = EntitiePlugin.save_entities_export(self, snbt_line_list)
-        if res == False:
+        scope = "this dimension" if mode == "all_chunks" else "the selected chunks"
+        if EntitiePlugin.con_boc(self, "Export Entities", f"Back up all entities in {scope}?"):
             return
-        EntitiePlugin.Onmsgbox(self, "Export", "Saved")
+        records = []
+        for cx, cz in select_chunks:
+            records.extend(entity.to_snbt() for entity in self._entities_in_chunk(cx, cz))
+        if not records:
+            EntitiePlugin.Onmsgbox(self, "No Entities", "No entities were found to export.")
+            return
+        if EntitiePlugin.save_entities_export(self, "\n".join(records) + "\n"):
+            EntitiePlugin.Onmsgbox(self, "Export Complete", "The entity list was saved.")
 
     def _export_nbt(self, _):
-        entities = ListTag([])
-        blocks = ListTag([])
-        palette = ListTag([])
-        DataVersion = IntTag(2975)
-        selection = self.canvas.selection.selection_group.to_box()
-        pallet_key_map = collections.defaultdict(list)
-        nbt_state_map = collections.defaultdict(list)
-        indx = 0
-        sx, sy, sz = 0, 0, 0
-
-        mx, my, mz = self.canvas.selection.selection_group.to_box().shape
-        block_pos = []
-        reps = EntitiePlugin.con_boc(self, "Air Blocks", 'Do you want to encude air block?')
-        for x in range(0, (mx)):
-            for y in range(0, (my)):
-                for z in range(0, (mz)):
-                    block_pos.append((x, y, z))
-        entities = self.get_entities_nbt(block_pos)
-        prg_max = len(block_pos)
-        prg_pre = 0
-        prg_pre_th = len(block_pos) / 100
-        self.prog = wx.ProgressDialog("Saving blocks", str(0) + " of " + str(prg_max),
-                                      style=wx.PD_AUTO_HIDE | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME | wx.PD_REMAINING_TIME)
-        self.prog.Show(True)
-        for i, (s, b) in enumerate(zip(selection, block_pos)):
-            if self.prog.WasCancelled():
-                self.prog.Hide()
-                self.prog.Destroy()
-                break
-            if i >= prg_pre_th:
-                prg_pre_th += len(block_pos) / 100
-                prg_pre += 1
-                self.prog.Update(prg_pre, "Saving blocks " + str(i) + " of " + str(prg_max))
-            block, blockEntity = self.world.get_version_block(s[0], s[1], s[2], self.canvas.dimension,
-                                                              ("java", (1, 18, 0)))
-
-            if not reps:
-                check_string = ""
-            else:
-                check_string = 'minecraft:air'
-            if str(block) != check_string:
-                if pallet_key_map.get((block.namespaced_name, str(block.properties))) == None:
-                    pallet_key_map[(block.namespaced_name, str(block.properties))] = indx
-                    indx += 1
-                    palette_Properties = CompoundTag(
-                        {'Properties': CompoundTag(block.properties),
-                         'Name': StringTag(block.namespaced_name)})
-                    palette.append(palette_Properties)
-                state = pallet_key_map[(block.namespaced_name, str(block.properties))]
-
-                if blockEntity == None:
-                    blocks_pos = CompoundTag({'pos': ListTag(
-                        [IntTag(b[0]), IntTag(b[1]),
-                         IntTag(b[2])]), 'state': IntTag(state)})
-                    blocks.append(blocks_pos)
-                else:
-                    blocks_pos = CompoundTag({'nbt': from_snbt(blockEntity.to_snbt()),
-                                              'pos': ListTag(
-                                                  [IntTag(b[0]),
-                                                   IntTag(b[1]),
-                                                   IntTag(b[2])]),
-                                              'state': IntTag(state)})
-                    blocks.append(blocks_pos)
-        prg_pre = 99
-        self.prog.Update(prg_pre, "Finishing Up " + str(i) + " of " + str(prg_max))
-        size = ListTag([IntTag(mx), IntTag(my), IntTag(mz)])
-
-        save_it = CompoundTag({})
-        save_it['size'] = size
-        save_it['entities'] = entities
-        save_it['blocks'] = blocks
-        save_it['palette'] = palette
-        save_it['DataVersion'] = DataVersion
-        raw_data = save_it.save_to(compressed=True, little_endian=False)
-        prg_pre = 100
-        self.prog.Update(prg_pre, "Done")
-        pathto = ""
-        fdlg = wx.FileDialog(self, "Save As .nbt", "", "", "nbt files(*.nbt)|*.*", wx.FD_SAVE)
-        if fdlg.ShowModal() == wx.ID_OK:
-            pathto = fdlg.GetPath()
-        else:
-            return False
-        if ".nbt" not in pathto:
-            pathto = pathto + ".nbt"
-        with open(pathto, "wb") as tfile:
-            tfile.write(raw_data)
-            tfile.close()
-        wx.MessageBox("Save Complete", "No Issues", wx.OK | wx.ICON_INFORMATION)
+        _export_structure(self)
 
     def _import_nbt(self, _):
-
-        fdlg = wx.FileDialog(self, "Load .nbt File", "", "", "nbt files(*.nbt)|*.*", wx.FD_OPEN)
-        the_id = fdlg.ShowModal()
-        if int(the_id) == 5101:
-            return False
-        if the_id == wx.ID_OK:
-            pathto = fdlg.GetPath()
-            nbt_ = load(pathto, compressed=True, little_endian=False,string_decoder=utf8_escape_decoder ).compound
-            block_platform = "java"
-            block_version = (1, 18, 0)
-            b_pos = []
-            palette = []
-            Name = []
-            enbt_ = []
-            xx = self.canvas.selection.selection_group.min_x
-            yy = self.canvas.selection.selection_group.min_y
-            zz = self.canvas.selection.selection_group.min_z
-            if True:
-                reps = EntitiePlugin.con_boc(self, "Air Blocks", 'Do you want to encude air block?')
-                for x in nbt_.get('blocks'):
-                    if x['palette'][int(x.get('state'))].get('Properties') != None:
-                        palette.append(
-                            dict(from_snbt(nbt['palette'][int(x.get('state'))]['Properties'].to_snbt())))
-                    else:
-                        palette.append(None)
-                    b_pos.append(x.get('pos'))
-                    Name.append(nbt['palette'][int(x.get('state'))]['Name'])
-                    if x.get('nbt') != None:
-                        name = str(nbt['palette'][int(x.get('state'))]['Name']).split(':')
-
-                        blockEntity = BlockEntity(name[0], name[1].replace('_', '').capitalize(), 0, 0, 0,
-                                                  amulet_NBTFile(x.get('nbt')))
-                        eappend(blockEntity)
-                    else:
-                        eappend(None)
-                if not reps:
-                    check_string = ""
-                else:
-                    check_string = 'minecraft:air'
-                for x in zip(b_pos, palette, Name, enbt):
-                    if x[1] != check_string:
-                        block = Block(str(x[2]).split(':')[0], str(x[2]).split(':')[1], x[1])
-                        self.world.set_version_block(xx + x[0][0], yy + x[0][1], zz + x[0][2], self.canvas.dimension,
-                                                     (block_platform, block_version), block, x[3])
-                self.canvas.run_operation(lambda: self._refresh_chunk_now(self.canvas.dimension, self.world, xx, zz))
-                dialog = wx.MessageDialog(self, "Including entities directly edits the world and there is no Undo."
-                                                "\n Would you like to save changes or discard them,"
-                                                "\n Both option will remove all current undo points\n"
-                                                "What do you wish to do?", "NOTICE",
-                                          wx.ICON_EXCLAMATION | wx.YES_NO | wx.CANCEL | wx.CANCEL_DEFAULT)
-                dialog.SetYesNoLabels('Save changes', 'Discard changes')
-                responce = dialog.ShowModal()
-                dialog.Destroy()
-                if responce == wx.ID_YES:
-                    self.world.save()
-                    self.world.purge()
-                    pass
-                elif responce == wx.ID_NO:
-                    self.world.purge()
-                    pass
-                else:
-                    return
-                e_nbt_list = []
-                for x in get('entities'):
-                    if str(x) != '':
-                        e_nbt_ = x.get('nbt')
-                        nxx, nyy, nzz = x.get('pos').value
-                        if 'Float' in str(type(nxx)):
-                            x['nbt']['Pos'] = ListTag([FloatTag(float(nxx + xx)),
-                                                               FloatTag(float(nyy + yy)),
-                                                               FloatTag(float(nzz + zz))])
-                        if 'Double' in str(type(nxx)):
-                            x['nbt']['Pos'] = ListTag([amulet_TAG_Double(float(nxx + xx)),
-                                                               amulet_TAG_Double(float(nyy + yy)),
-                                                               amulet_TAG_Double(float(nzz + zz))])
-                        e_nbt_list.append(x['nbt'])
-                self.set_entities_nbt(e_nbt_list)
+        return _import_structure(self, FloatTag)
 
     def _refresh_chunk_now(self, dimension, world, x, z):
         cx, cz = block_coords_to_chunk_coords(x, z)
@@ -15088,266 +15328,160 @@ class BedRock(wx.Panel):
             dim = b''
         return dim
 
-    def get_entities_nbt(self, rpos):
-        mapdic = collections.defaultdict()
+    def _entities_in_chunk(self, cx, cz):
+        """Reads entity records from the selected dimension without changing the editor list."""
+        if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
+            try:
+                keys = self.level_db.get(self.build_digp_chunk_key(cx, cz))
+            except KeyError:
+                return
+            if len(keys) % 8:
+                raise ValueError("The chunk has an incomplete entity index.")
+            for offset in range(0, len(keys), 8):
+                key = b'actorprefix' + keys[offset:offset + 8]
+                yield self.nbt_loder(self.level_db.get(key)).compound
+        else:
+            try:
+                chunk = self.world.level_wrapper.get_raw_chunk_data(cx, cz, self.canvas.dimension)
+            except ChunkDoesNotExist:
+                return
+            for record in unpack_nbt_list(chunk.get(b'2', b'')):
+                yield record.compound
 
+    def _entities_in_box(self, selection):
+        """Includes only entities whose actual positions lie within the structure."""
+        for cx, cz in selection.chunk_locations():
+            for data in self._entities_in_chunk(cx, cz):
+                if tuple(math.floor(float(v)) for v in data['Pos']) in selection:
+                    yield data
+
+    def get_entities_nbt(self):
+        """Stores relative block and entity positions for a structure export."""
+        box = self.canvas.selection.selection_group.to_box()
         entities = ListTag([])
-        selection = self.canvas.selection.selection_group.to_box()
-        for o, n in zip(selection, rpos):
-            mapdic[o] = n
-        chunk_min, chunk_max = self.canvas.selection.selection_group.min, \
-            self.canvas.selection.selection_group.max
-        min_chunk_cords, max_chunk_cords = block_coords_to_chunk_coords(chunk_min[0], chunk_min[2]), \
-            block_coords_to_chunk_coords(chunk_max[0], chunk_max[2])
-        if self.world.level_wrapper.platform == "bedrock":
-            print("ok")
-            if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
-
-                actorprefixs = iter(self.level_db.iterate(start=b'actorprefix',
-                                                          end=b'actorprefix\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'))
-                t_start = struct.pack('<ii', min_chunk_cords[0], min_chunk_cords[1])
-                t_end = struct.pack('<ii', max_chunk_cords[0], max_chunk_cords[1])
-                start = b''.join([b'digp', t_start, self.get_dim_value_bytes()])
-                end = b''.join([b'digp', t_end, self.get_dim_value_bytes()])
-                for digps_key, digps_val in self.level_db.iterate(start=start, end=end):
-                    for x in range(0, len(digps_val), 8):
-                        key = b''.join([b'actorprefix', digps_val[x:x + 8]])
-                        actor = self.level_db.get(key). \
-                            replace(b'\x08\n\x00StorageKey\x08\x00', b'\x07\n\x00StorageKey\x08\x00\x00\x00')
-                        nbt_data = load(actor, compressed=False, little_endian=True, string_decoder=utf8_escape_decoder)
-
-                        pos = nbt_data.get("Pos")
-                        print(pos)
-                        x, y, z = math.floor(pos[0]), math.floor(pos[1]), math.floor(pos[2])
-
-                        if (x, y, z) in selection:
-                            new_pos = mapdic[(x, y, z)]
-                            nbt_pos = ListTag(
-                                [FloatTag(sum([new_pos[0],
-                                                       math.modf(abs(nbt_data.get("Pos")[0].value))[0]])),
-                                 FloatTag(sum([new_pos[1],
-                                                       math.modf(abs(nbt_data.get("Pos")[1].value))[0]])),
-                                 FloatTag(sum([new_pos[2],
-                                                       math.modf(abs(nbt_data.get("Pos")[2].value))[0]]))])
-
-                            nbt_block_pos = ListTag([IntTag(new_pos[0]),
-                                                             IntTag(new_pos[1]),
-                                                             IntTag(new_pos[2])])
-                            nbt_data.pop('UniqueID')
-                            nbt_nbt = from_snbt(nbt_data.to_snbt())
-                            main_entry = CompoundTag()
-                            main_entry['nbt'] = nbt_nbt
-                            main_entry['blockPos'] = nbt_block_pos
-                            main_entry['pos'] = nbt_pos
-                            entities.append(main_entry)
-                return entities
-
-            elif self.world.level_wrapper.version < (1, 18, 30, 4, 0):
-                print("<1.18")
-                for cx, cz in self.canvas.selection.selection_group.chunk_locations():
-                    chunk = self.world.level_wrapper.get_raw_chunk_data(cx, cz, self.canvas.dimension)
-                    if chunk.get(b'2') != None:
-                        max = len(chunk[b'2'])
-                        cp = 0
-
-                        while cp < max:
-                            nbt_data, p = amulet_load(chunk[b'2'][cp:], little_endian=True, offset=True)
-                            cp += p
-                            pos = nbt_data.get("Pos")
-                            print(nbt_data.get('identifier'), selection.blocks)
-                            x, y, z = math.floor(pos[0]), math.floor(pos[1]), math.floor(pos[2])
-                            print((x, y, z) in selection)
-                            if (x, y, z) in selection:
-                                new_pos = mapdic[(x, y, z)]
-                                nbt_pos = ListTag(
-                                    [FloatTag(sum([new_pos[0],
-                                                           math.modf(abs(nbt_data.get("Pos")[0].value))[0]])),
-                                     FloatTag(sum([new_pos[1],
-                                                           math.modf(abs(nbt_data.get("Pos")[1].value))[0]])),
-                                     FloatTag(sum([new_pos[2],
-                                                           math.modf(abs(nbt_data.get("Pos")[2].value))[0]]))])
-                                nbt_block_pos = ListTag([IntTag(new_pos[0]),
-                                                                 IntTag(new_pos[1]),
-                                                                 IntTag(new_pos[2])])
-                                nbt_nbt_ = from_snbt(nbt_data.to_snbt())
-                                main_entry = CompoundTag()
-                                main_entry['nbt'] = nbt_nbt
-                                main_entry['blockPos'] = nbt_block_pos
-                                main_entry['pos'] = nbt_pos
-                                entities.append(main_entry)
-                return entities
-            else:
-                print("no data")
+        for data in self._entities_in_box(box):
+            pos = [float(v) - int(low) for v, low in zip(data['Pos'], box.min)]
+            data.pop('UniqueID', None)
+            entities.append(CompoundTag({
+                'nbt': data,
+                'blockPos': ListTag([IntTag(math.floor(v)) for v in pos]),
+                'pos': ListTag([FloatTag(v) for v in pos]),
+            }))
+        return entities
 
     def set_entities_nbt(self, entities_list):
-        entcnt = 0
-        if self.world.level_wrapper.platform == "bedrock":
-            if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
-                for x in entities_list:
-                    xc, zc = block_coords_to_chunk_coords(x.get('Pos')[0], x.get('Pos')[2])
+        """Appends imported entities without replacing existing entity records or chunk indexes."""
+        if not entities_list:
+            return
+        wrapper = self.world.level_wrapper
+        modern = wrapper.version >= (1, 18, 30, 4, 0)
+        grouped = collections.defaultdict(list)
+        pending = {}
+        count = 0
+        for data in entities_list:
+            x, _, z = data['Pos']
+            coord = block_coords_to_chunk_coords(math.floor(float(x)), math.floor(float(z)))
+            count += 1
+            data['UniqueID'] = self._genorate_uid(count)
+            if modern:
+                # The actor key and the UniqueID must refer to the same record.
+                key = struct.pack('>II', *self.uuid_to_storage_key(data))
+                while b'actorprefix' + key in self.level_db:
+                    count += 1
+                    data['UniqueID'] = self._genorate_uid(count)
+                    key = struct.pack('>II', *self.uuid_to_storage_key(data))
+                components = data.setdefault('internalComponents', CompoundTag())
+                storage = components.setdefault('EntityStorageKeyComponent', CompoundTag())
+                storage['StorageKey'] = ByteArrayTag(bytearray(key))
+                raw = data.to_nbt(compressed=False, little_endian=True, string_encoder=utf8_escape_encoder)
+                pending[b'actorprefix' + key] = raw.replace(
+                    b'\x07\n\x00StorageKey\x08\x00\x00\x00', b'\x08\n\x00StorageKey\x08\x00')
+                grouped[coord].append(key)
+            else:
+                grouped[coord].append(data.to_nbt(
+                    little_endian=True, compressed=False, string_encoder=utf8_escape_encoder))
 
-                    world_count = int(str(self.world.level_wrapper.root_tag.get('worldStartCount')).replace('L', ''))
-                    start_count = 4294967295 - world_count
-                    entcnt += 1
-                    actorKey = struct.pack('>LL', start_count, entcnt)
-                    put_key = b''.join([b'actorprefix', actorKey])
-
-                    digp = b''.join([b'digp', struct.pack('<ii', xc, zc), self.get_dim_value_bytes()])
-                    new_actor += x.save_to(compressed=False, little_endian=True)
-
-                    self.level_db.put(put_key, new_actor)
-                    self.level_db.put(digp, new_digp)
-
-            elif self.world.level_wrapper.version < (1, 18, 30, 4, 0):
-                for x in entities_list:
-                    xc, zc = block_coords_to_chunk_coords(x.get('Pos')[0], x.get('Pos')[2])
-                    chunk = self.world.level_wrapper.get_raw_chunk_data(xc, zc, self.canvas.dimension)
-                    try:
-                        chunk[b'2'] += CompoundTag(x).save_to(little_endian=True, compressed=False,
-                                                               string_encoder=utf8_escape_encoder())
-                    except:
-                        chunk[b'2'] = x.save_to(little_endian=True, compressed=False,
-                                                string_encoder=utf8_escape_encoder())
-                    self.world.level_wrapper.put_raw_chunk_data(xc, zc, chunk, self.canvas.dimension)
-                    self.world.level_wrapper.save()
-
+        for (cx, cz), records in grouped.items():
+            if modern:
+                index = self.build_digp_chunk_key(cx, cz)
+                try:
+                    previous = self.level_db.get(index)
+                except KeyError:
+                    previous = b''
+                if len(previous) % 8:
+                    raise ValueError("The chunk has an incomplete entity index.")
+                pending[index] = previous + b''.join(records)
+            else:
+                chunk = wrapper.get_raw_chunk_data(cx, cz, self.canvas.dimension)
+                chunk[b'2'] = chunk.get(b'2', b'') + b''.join(records)
+                wrapper.put_raw_chunk_data(cx, cz, chunk, self.canvas.dimension)
+        if pending:
+            self.level_db.putBatch(pending)
+        wrapper.root_tag['worldStartCount'] = LongTag(int(wrapper.root_tag['worldStartCount']) - 1)
+        wrapper.root_tag.save()
         self.world.save()
 
     def _imp_entitie_data(self, _):
-        dlg = ExportImportCostomDialog(None)
-        dlg.InitUI(2)
-        res = dlg.ShowModal()
-        if dlg.ms_file.GetValue():
-            fdlg = wx.FileDialog(self, "export Entities", "", "",
-                                 f"SNBT (*.snbt_{self.world.level_wrapper.platform})|*.*", wx.FD_OPEN)
-            if fdlg.ShowModal() == wx.ID_OK:
-                pathto = fdlg.GetPath()
-            else:
-                return
-            anbt = amulet_load(pathto, compressed=False, little_endian=True)
-            sx, sy, sz = aget("structure_world_origin")
-            egx, egy, egz = aget("size")
-            ex, ey, ez = sx + egx, sy + egy, sz + egz
-            group = []
-            self.canvas.camera.set_location((sx, 70, sz))
-            self.canvas.camera._notify_moved()
-            s, e = (int(sx), int(sy), int(sz)), (int(ex), int(ey), int(ez))
-            group.append(SelectionBox(s, e))
-            sel_grp = SelectionGroup(group)
-            self.canvas.selection.set_selection_group(sel_grp)
-            actors = self.actors
-            for xx in self.canvas.selection.selection_group.blocks:
-                for nbtlist in actors.values():
-                    for anbt in nbtlist:
-                        nbtd = amulet_load(anbt, compressed=False, little_endian=True)
-                        x, y, z = nbtd.get('Pos').value
-                        ex, ey, ez = math.floor(x), math.floor(y), math.floor(z)
-                        if (ex, ey, ez) == xx:
-                            anbt['structure']['entities'].append(nbtd.value)
-            asave_to(pathto, compressed=False, little_endian=True)
-            EntitiePlugin.Onmsgbox(self, "Entities Added To Structure File", "Complete")
-            return
-        elif dlg.nbt_file.GetValue():
-            try:
-                re = self._import_nbt(_)
-                if re == False:
+        mode = _entity_file_mode(2)
+        if mode == "ms_file":
+            with wx.FileDialog(self, "Add Entities to an MCStructure File", "", "",
+                               "MCStructure files (*.mcstructure)|*.mcstructure", wx.FD_OPEN) as dialog:
+                if dialog.ShowModal() != wx.ID_OK:
                     return
-            except ValueError as e:
-                EntitiePlugin.Onmsgbox(self, "No Selection", "You Need to make a selection to set starting point. ")
+                path = Path(dialog.GetPath())
+            structure = load(str(path), compressed=False, little_endian=True, string_decoder=utf8_escape_decoder)
+            root = structure.compound
+            start = tuple(int(v) for v in root['structure_world_origin'])
+            end = tuple(a + int(b) for a, b in zip(start, root['size']))
+            box = SelectionBox(start, end)
+            self.canvas.camera.set_location((start[0], 70, start[2]))
+            self.canvas.camera._notify_moved()
+            self.canvas.selection.set_selection_group(SelectionGroup([box]))
+            entries = list(self._entities_in_box(box))
+            if not entries:
+                EntitiePlugin.Onmsgbox(self, "No Entities", "No entities were found in the original area.")
                 return
-            EntitiePlugin.Onmsgbox(self, "NBT Import", "Complete")
-
-        elif dlg.list.GetValue():
-            res = EntitiePlugin.important_question(self)
-            if res == False:
+            target = root['structure']['entities']
+            for entry in entries:
+                target.append(entry)
+            raw = structure.save_to(compressed=False, little_endian=True, string_encoder=utf8_escape_encoder)
+            output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+            try:
+                with output:
+                    output.write(raw)
+                os.replace(output.name, path)
+            finally:
+                Path(output.name).unlink(missing_ok=True)
+            EntitiePlugin.Onmsgbox(self, "Structure Saved", f"Added {len(entries)} entities.")
+        elif mode == "nbt_file":
+            if self._import_nbt(_):
+                EntitiePlugin.Onmsgbox(self, "NBT Import", "Structure imported.")
+        elif mode == "list":
+            lines = EntitiePlugin.load_entities_export(self)
+            if not lines:
                 return
-            snbt_loaded_list = EntitiePlugin.load_entities_export(self)
-            chunk_dict = collections.defaultdict(list)
-            NewRawB = b''
-
-            if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
-                ent_cnt = 2
-                print("Importing...")
-                self._set_list_of_actors_digp
-                xxxx = 0
-                for snbt_line in snbt_loaded_list:
-                    print(xxxx)
-                    xxxx += 1
-                    nbt_from_snbt = from_snbt(snbt_line)
-                    cx, cz = block_coords_to_chunk_coords(nbt_from_snbt.get('Pos')[0], nbt_from_snbt.get('Pos')[2])
-                    chunk_dict[(cx, cz)].append(nbt_from_snbt)
-
-                d = 0
-                for lk_data in chunk_dict.keys():
-
-                    key = self.build_digp_chunk_key(lk_data[0], lk_data[1])
-                    dig_p_dic = {}
-                    dig_byte_list = b''
-
-                    for ent_data in chunk_dict[lk_data]:
-                        new_prefix = self.build_actor_key(1, ent_cnt)
-                        ent_cnt += 1
-                        ent_data["UniqueID"] = self._genorate_uid(ent_cnt)
-                        try:
-                            print(ByteArrayTag(bytearray(new_prefix[len(b'actorprefix'):])),
-                                  "___________________________________")
-                            ent_data['internalComponents']['EntityStorageKeyComponent']['StorageKey'] = \
-                                ByteArrayTag(bytearray(new_prefix[len(b'actorprefix'):]))
-                        except:
-                            pass
-                        dig_byte_list += new_prefix[len(b'actorprefix'):]
-                        final_data = ent_data.save_to(compressed=False, little_endian=True).replace(
-                            b'\x07\n\x00StorageKey\x08\x00\x00\x00', b'\x08\n\x00StorageKey\x08\x00')
-                        self.level_db.put(new_prefix, final_data)
-                        print(new_prefix, "New")
-                    self.level_db.put(key, dig_byte_list)
-
-            else:
-                cnt = 0
-                for snbt in snbt_loaded_list:
-                    nbt_from_snbt_ = from_snbt(snbt)
-                    cx, cz = block_coords_to_chunk_coords(nbt_from_snbt_.get('Pos')[0], nbt_from_snbt_.get('Pos')[2])
-                    chunk_dict[(cx, cz)].append(nbt_from_snbt)
-                for k in chunk_dict.keys():
-
-                    chunk = b''
-                    chunk = self.world.level_wrapper.get_raw_chunk_data(k[0], k[1], self.canvas.dimension)
-                    NewRawB = []
-                    for ent in chunk_dict[k]:
-                        cnt += 1
-                        ent["UniqueID"] = self._genorate_uid(cnt)
-                        NewRawB.append(ent.save_to(compressed=False, little_endian=True))
-
-                    if chunk.get(b'2'):
-                        chunk[b'2'] += b''.join(NewRawB)
-                    else:
-                        chunk[b'2'] = b''.join(NewRawB)
-
-                    self.world.level_wrapper.put_raw_chunk_data(k[0], k[1], chunk, self.canvas.dimension)
-
-            old_start = self.world.level_wrapper.root_tag.get('worldStartCount')
-            self.world.level_wrapper.root_tag['worldStartCount'] = TAG_Long((int(old_start) - 1))
-            self.world.level_wrapper.root_tag.save()
-            self.world.save()
-            self._set_list_of_actors_digp
+            entities = [from_snbt(line) for line in lines if line.strip()]
+            if not entities or EntitiePlugin.important_question(self) is False:
+                return
+            self.set_entities_nbt(entities)
             self._load_entitie_data(_, False, False)
-            EntitiePlugin.Onmsgbox(self, "Entitie Import", "Complete")
+            EntitiePlugin.Onmsgbox(self, "Entity Import", "Import complete.")
 
     def _genorate_uid(self, cnt):
         start_c = self.world.level_wrapper.root_tag.get('worldStartCount')
-        new_gen = struct.pack('<LL', int(cnt), int(start_c))
+        new_gen = struct.pack('<LL', int(cnt), int(start_c) & 0xffffffff)
         new_tag = TAG_Long(struct.unpack('<q', new_gen)[0])
         return new_tag
 
     def _storage_key_(self, val):
-        if isinstance(val, bytes):
-            return struct.unpack('>II', val)
-        if isinstance(val, TAG_String):
-            return TAG_Byte_Array([x for x in val.py_data])
-        if isinstance(val, TAG_Byte_Array):
-            data = b''
-            for b in val: data += b
-            return data
+        """Returns the eight original storage bytes used in the chunk index."""
+        if isinstance(val, StringTag):
+            val = utf8_escape_encoder(val.py_str)
+        if isinstance(val, ByteArrayTag):
+            val = val.py_data.tobytes()
+        if not isinstance(val, bytes) or len(val) != 8:
+            raise ValueError("The entity has an invalid storage key.")
+        return val
 
     def _move_copy_entitie_data(self, event, copy=False):
         res = EntitiePlugin.important_question(self)
@@ -15363,21 +15497,10 @@ class BedRock(wx.Panel):
         x = self._X.GetValue().replace(" X", "")
         y = self._Y.GetValue().replace(" Y", "")
         z = self._Z.GetValue().replace(" Z", "")
-        xx, yy, zz = 0, 0, 0
-
-        if float(x) >= 0.0:
-            xx = 1
-        if float(y) >= 0.0:
-            yy = 1
-        if float(z) >= 0.0:
-            zz = 1
-
-        dim = struct.unpack("<i", self.get_dim_value())[0]
-        location = ListTag([FloatTag(float(x) ), FloatTag(float(y) ), FloatTag(float(z) )])
+        location = ListTag([FloatTag(float(x)), FloatTag(float(y)), FloatTag(float(z))])
 
         if data != '':
             if copy:
-                cx, cz = block_coords_to_chunk_coords(data.get('Pos')[0], data.get('Pos')[2])
                 actor_key = self.uuid_to_storage_key(data)
                 acnt = []
                 for x in self.actors.keys():
@@ -15385,14 +15508,13 @@ class BedRock(wx.Panel):
                         acnt.append(x[1])
                 acnt.sort()
                 max_count_uuid = acnt[-1:][0]
-                wc = 4294967296 - actor_key[0]
+                wc = (-actor_key[0]) & 0xffffffff
                 new_actor_key = (actor_key[0], max_count_uuid + 1)
                 new_actor_key_raw = struct.pack('>LL', new_actor_key[0], new_actor_key[1])
                 new_uuid = struct.pack('<LL', max_count_uuid + 1, wc)
                 data["UniqueID"] = TAG_Long(struct.unpack('<q', new_uuid)[0])
                 data["Pos"] = location
-                key_actor = b''.join([b'actorprefix', new_actor_key_raw])
-                key_digp = self.build_digp_chunk_key(cx, cz)
+                key_actor = b'actorprefix' + new_actor_key_raw
                 nx, nz = block_coords_to_chunk_coords(location[0], location[2])
                 new_digp_key = self.build_digp_chunk_key(nx, nz)
 
@@ -15415,7 +15537,7 @@ class BedRock(wx.Panel):
                     EntitiePlugin.Onmsgbox(self, "Copy", "Completed")
                     self._finishup(event)
                 else:
-                    raw_chunk_entitie = NBTFile(data).save_to(compressed=False, little_endian=True)
+                    raw_chunk_entitie = NamedTag(data).save_to(compressed=False, little_endian=True)
                     raw = self.world.level_wrapper.get_raw_chunk_data(nx, nz, self.canvas.dimension)
                     if raw.get(b'2'):
                         raw[b'2'] += raw_chunk_entitie
@@ -15430,7 +15552,6 @@ class BedRock(wx.Panel):
                 nx, nz = block_coords_to_chunk_coords(location[0], location[2])
                 actor_key = self.uuid_to_storage_key(data)
                 actor_key_raw = struct.pack('>LL', actor_key[0], actor_key[1])
-                uid = data.get("UniqueID").value
                 data["Pos"] = location
                 key_digp = self.build_digp_chunk_key(cx, cz)
                 new_digp_key = self.build_digp_chunk_key(nx, nz)
@@ -15471,7 +15592,7 @@ class BedRock(wx.Panel):
                                 old_raw_keep.append(data_old.save_to(compressed=False, little_endian=True))
                         old_raw[b'2'] = b''.join(old_raw_keep)
                         self.world.level_wrapper.put_raw_chunk_data(cx, cz, old_raw, self.canvas.dimension)
-                        raw_chunk_entitie = NBTFile(data).save_to(compressed=False, little_endian=True)
+                        raw_chunk_entitie = NamedTag(data).save_to(compressed=False, little_endian=True)
 
                         if new_raw.get(b'2'):
                             new_raw[b'2'] += raw_chunk_entitie
@@ -15492,7 +15613,7 @@ class BedRock(wx.Panel):
                             if data.get('UniqueID') != data_old.get('UniqueID'):
                                 update_keep.append(data_old.save_to(compressed=False, little_endian=True))
                             else:
-                                update_keep.append(NBTFile(data).save_to(compressed=False, little_endian=True))
+                                update_keep.append(NamedTag(data).save_to(compressed=False, little_endian=True))
                         update_raw[b'2'] = b''.join(update_keep)
                         self.world.level_wrapper.put_raw_chunk_data(nx, nz, update_raw, self.canvas.dimension)
                         EntitiePlugin.Onmsgbox(self, "Move Position", "Completed")
@@ -15504,8 +15625,6 @@ class BedRock(wx.Panel):
         self._load_entitie_data(event, False, False)
 
     def _save_data_to_world(self, _):
-
-        NewRawB = b''
         selection = self.ui_entitie_choice_list.GetSelection()
         res = EntitiePlugin.important_question(self)
         if res == False:
@@ -15550,9 +15669,9 @@ class BedRock(wx.Panel):
                 nbt_data = from_snbt(snbt)
                 dim = struct.unpack("<i", self.get_dim_value())[0]
                 cx, cz = block_coords_to_chunk_coords(nbt_data.get('Pos')[0], nbt_data.get('Pos')[2])
-                actor_key = self.uuid_to_storage_key(nbt)
+                actor_key = self.uuid_to_storage_key(nbt_data)
                 self.actors[actor_key].clear()
-                self.actors[actor_key].append(to_snbt(1))
+                self.actors[actor_key].append(nbt_data.to_snbt(1))
                 for k in self.digp.keys():
                     if actor_key in self.digp[k]:
                         self.digp[k].remove(actor_key)
@@ -15611,8 +15730,9 @@ class BedRock(wx.Panel):
         pathto = ""
         dimension_label = re.sub(r"[^a-zA-Z0-9-]+", " ", dimension).strip().title()
         fname = f"Chunk {cx} {cz} {dimension_label}.bak"
-        fdlg = wx.FileDialog(self, "Save Block Data", "", fname, "bakup files(*.bak)|*.*", wx.FD_SAVE)
-        fdlg.ShowModal()
+        fdlg = wx.FileDialog(self, "Save Block Data", "", fname, "Backup files (*.bak)|*.*", wx.FD_SAVE)
+        if fdlg.ShowModal() != wx.ID_OK:
+            return
         pathto = fdlg.GetPath()
         if ".bak" not in pathto:
             pathto = pathto + ".bak"
@@ -15622,10 +15742,11 @@ class BedRock(wx.Panel):
 
     def load_chunk_backup(self):
         chunk_raw = b''
-        fdlg = wx.FileDialog(self, "Load Block Data", "", "cx_cz_dimension_anyName.bak", "json files(*.bak)|*.*",
+        fdlg = wx.FileDialog(self, "Load Block Data", "", "cx_cz_dimension_anyName.bak", "Backup files (*.bak)|*.*",
                              wx.FD_OPEN)
-        if fdlg.ShowModal() == wx.ID_OK:
-            pathto = fdlg.GetPath()
+        if fdlg.ShowModal() != wx.ID_OK:
+            return
+        pathto = fdlg.GetPath()
         with open(pathto, "rb") as tfile:
             chunk_raw = tfile.read()
             tfile.close()
@@ -15634,7 +15755,7 @@ class BedRock(wx.Panel):
     @property
     def reuse_var(self):
         self.lstOfE = []
-
+        # Starts with a fresh state
         self.selection = self.canvas.selection.selection_group
 
     def get_dim_value(self):
@@ -15662,11 +15783,10 @@ class BedRock(wx.Panel):
             return level_wrapper._level_manager._db
 
     def uuid_to_storage_key(self, nbt):
-        uid = get("UniqueID").value
+        uid = nbt["UniqueID"].py_int
         uuid = struct.pack('<q', uid)
-
         acnt, wrldcnt = struct.unpack('<LL', uuid)
-        wc = 4294967296 - wrldcnt
+        wc = (-wrldcnt) & 0xffffffff
         actor_key = (wc, acnt)
         return actor_key
 
@@ -15682,7 +15802,6 @@ class BedRock(wx.Panel):
     def _set_list_of_actors_digp(self):
         self.actors = collections.defaultdict(list)
         self.digp = collections.defaultdict(list)
-        items = ""
 
         if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
             self.not_to_remove = []
@@ -15717,10 +15836,8 @@ class BedRock(wx.Panel):
                             self.not_to_remove.append(struct.unpack('>II', v[p:p + 8]))
         else:
 
-            self.EntyData.clear()
-            nbt_ = CompoundTag({})
-            dim = dim = struct.unpack("<i", self.get_dim_value())[0]
-            world_start_count = self.world.level_wrapper.root_tag["worldStartCount"]
+            self.EntyData.clear()  # Starts with a fresh state
+            dim = struct.unpack("<i", self.get_dim_value())[0]
             all_chunks = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
             for cx, cz in all_chunks:
                 chunk = self.world.level_wrapper.get_raw_chunk_data(cx, cz, self.canvas.dimension)
@@ -15731,106 +15848,8 @@ class BedRock(wx.Panel):
                         nbt, p = load(chunk[b'2'][cp:], little_endian=True, offset=True)
                         cp += p
                         actor_key = self.uuid_to_storage_key(nbt)
-                        self.actors[actor_key].append(to_snbt(1))
+                        self.actors[actor_key].append(nbt.to_snbt(1))
                         self.digp[(cx, cz, dim)].append(actor_key)
-
-    def _delete_all_the_dead(self, _):
-        self._set_list_of_actors_digp
-        self.the_dead = collections.defaultdict(list)
-        count_deleted = 0
-        for dv in self.actors.keys():
-            if dv not in self.not_to_remove:
-                key = b''.join([b'actorprefix', struct.pack('>II', dv[0], dv[1])])
-                self.level_db.delete(key)
-                count_deleted += 1
-        self.ui_entitie_choice_list.Set([])
-        EntitiePlugin.Onmsgbox(self, "DELETED", f"Deleted {count_deleted} ghosted entities . ")
-
-    def _list_the_dead(self, _):
-        self._set_list_of_actors_digp
-        self.the_dead = collections.defaultdict(list)
-        for dv in self.actors.keys():
-            if dv not in self.not_to_remove:
-                key = b''.join([b'actorprefix', struct.pack('>II', dv[0], dv[1])])
-                data = self.level_db.get(key)
-                nbt_ = load(data.replace(b'\x08\n\x00StorageKey\x08\x00',
-                                         b'\x07\n\x00StorageKey\x08\x00\x00\x00'), little_endian=True)
-                self.the_dead[key].append(nbt)
-
-        self.EntyData.clear()
-        self.lstOfE = []
-        self.current_selection = []
-
-        filter = self.exclude_filter.GetValue().split(",")
-        custom_filter = self.include_filter.GetValue().split(",")
-        for k, v in self.the_dead.items():
-            px, py, pz = '', '', ''
-            name = str(v[0]['identifier']).replace("minecraft:", "")
-            try:
-                px, py, pz = v[0].get('Pos').value
-            except:
-                print(f"Entity position could not be read for actor {k!r}.")
-                pass
-            if name not in filter and custom_filter == ['']:
-                self.EntyData.append(v[0].to_snbt(1))
-                self.lstOfE.append(
-                    name + " , " + str(px).split(".")[0] + ", " + str(py).split(".")[0] + ", " + str(pz).split(".")[0])
-                self.current_selection.append(k)
-            if name in custom_filter:
-                self.current_selection.append(k)
-                self.EntyData.append(v[0].to_snbt(1))
-                self.lstOfE.append(
-                    name + " , " + str(px).split(".")[0] + ", " + str(py).split(".")[0] + ", " + str(pz).split(".")[0])
-        zipped_lists = zip(self.lstOfE, self.EntyData, self.current_selection)
-        sorted_pairs = sorted(zipped_lists)
-        tuples = zip(*sorted_pairs)
-        self.lstOfE, self.EntyData, self.current_selection = [list(tuple) for tuple in tuples]
-        self.ui_entitie_choice_list.Set(self.lstOfE)
-
-    def _make_undead(self, _):
-        res = EntitiePlugin.important_question(self)
-        if res == False:
-            return
-        bring_back = from_snbt(self.EntyData[self.ui_entitie_choice_list.GetSelection()])
-        raw_dead_actor_key = self.current_selection.pop(self.ui_entitie_choice_list.GetSelection())
-        self.the_dead.pop(raw_dead_actor_key)
-        try:
-            recovory_key = self._storage_key_(
-                bring_back["internalComponents"]["EntityStorageKeyComponent"]['StorageKey'])
-        except:
-            recovory_key = raw_dead_actor_key[11:]
-
-        x, y, z = bring_back.get('Pos').value
-        try:
-            bring_back["Attributes"][1]['Current'] = TAG_Float(20.)
-            bring_back["Dead"] = TAG_Byte(0)
-        except:
-            pass
-        raw_nbt_ = NBTFile(bring_back).save_to(compressed=False, little_endian=True) \
-            .replace(b'\x07\n\x00StorageKey\x08\x00\x00\x00', b'\x08\n\x00StorageKey\x08\x00')
-        self.level_db.put(raw_dead_actor_key, raw_nbt)
-        for popoff in self.digp.keys():
-            for d in self.digp[popoff]:
-                if self._storage_key_(recovory_key) in d:
-                    dd = self.digp[popoff].pop(d)
-
-        xc, zc = block_coords_to_chunk_coords(x, z)
-        digp_key = (xc, zc, struct.unpack('i', self.get_dim_value())[0])
-        self.digp[digp_key].append(self._storage_key_(recovory_key))
-        self.EntyData.pop(self.ui_entitie_choice_list.GetSelection())
-        self.lstOfE.pop(self.ui_entitie_choice_list.GetSelection())
-        self.ui_entitie_choice_list.Set(self.lstOfE)
-
-        for dig in self.digp.keys():
-            new_digp_data = b''
-            for dig_data in self.digp[dig]:
-                if dig[2] > 0:
-                    chunk_loc = b'digp' + struct.pack('<i', dig[0]) + struct.pack('<i', dig[1]) + struct.pack('<i',
-                                                                                                              dig[2])
-                else:
-                    chunk_loc = b'digp' + struct.pack('<i', dig[0]) + struct.pack('<i', dig[1])
-                new_digp_data += struct.pack(">II", dig_data[0], dig_data[1])
-            self.level_db.put(chunk_loc, new_digp_data)
 
     def _delete_from_list(self, e):
         res = EntitiePlugin.important_question(self)
@@ -15861,7 +15880,7 @@ class BedRock(wx.Panel):
                 find_uuid = setdata.get('UniqueID')
                 keep_data = []
                 while pos < point:
-                    data, p = amulet_load(raw_chunk[b'2'][pos:], compressed=False, little_endian=True, offset=True)
+                    data, p = load(raw_chunk[b'2'][pos:], compressed=False, little_endian=True, offset=True)
                     uuid = data.get('UniqueID')
                     if find_uuid != uuid:
                         keep_data.append(data)
@@ -15884,8 +15903,8 @@ class Java(wx.Panel):
         setdata = from_snbt(self.EntyData[self.ui_entitie_choice_list.GetSelection()])
         xc, xz = block_coords_to_chunk_coords(setdata.get("Pos")[0], setdata.get("Pos")[2])
         find_uuid = setdata.get("UUID")
-        rx, rz = world_utils.chunk_coords_to_region_coords(xc, xz)
-        entitiesPath = self.get_dim_vpath_java_dir(rx, rz)
+        rx, rz = chunk_coords_to_region_coords(xc, xz)
+        entitiesPath = self.get_dim_vpath_java_dir(rx, rz)  # full path for file
         self.Entities_region = AnvilRegion(entitiesPath)
         chunk = self.Entities_region.get_chunk_data(xc % 32, xz % 32)
         if self.world.level_wrapper.version >= 2730:
@@ -15923,15 +15942,15 @@ class Java(wx.Panel):
         rcords = collections.defaultdict(list)
         self.found_entities = ListTag()
         for xc, xz in chunks:
-            rx, rz = world_utils.chunk_coords_to_region_coords(xc, xz)
+            rx, rz = chunk_coords_to_region_coords(xc, xz)
             rcords[(rx, rz)].append((xc, xz))
 
         for rx, rz in rcords.keys():
-            path = self.world.level_wrapper.path
-            entitiesPath = self.get_dim_vpath_java_dir(rx, rz)
+            path = self.world.level_wrapper.path  # Java Edition world path
+            entitiesPath = self.get_dim_vpath_java_dir(rx, rz)  # full path for file
             file_exists = exists(entitiesPath)
             if file_exists:
-                self.Entities_region = AnvilRegion(entitiesPath)
+                self.Entities_region = AnvilRegion(entitiesPath)  # Creates a region-data instance
                 for cx, cz in rcords[(rx, rz)]:
 
                     self.nbt_data = []
@@ -15948,15 +15967,7 @@ class Java(wx.Panel):
             exclude_filter = self.exclude_filter.GetValue().split(",")
             include_filter = self.include_filter.GetValue().split(",")
             name = str(nbt_['id']).replace("minecraft:", "")
-            if exclude_filter != ['']:
-                if name not in exclude_filter:
-                    self.lstOfE.append(name)
-                    self.EntyData.append(nbt_.to_snbt(1))
-            if include_filter != ['']:
-                if name in include_filter:
-                    self.lstOfE.append(name)
-                    self.EntyData.append(nbt_.to_snbt(1))
-            else:
+            if name not in exclude_filter and (include_filter == [''] or name in include_filter):
                 self.lstOfE.append(name)
                 self.EntyData.append(nbt_.to_snbt(1))
 
@@ -15967,90 +15978,44 @@ class Java(wx.Panel):
             self.lstOfE, self.EntyData = [list(tuple) for tuple in tuples]
 
         if len(self.lstOfE) == 0:
-            EntitiePlugin.Onmsgbox(self, "No Entities", "No Entities were found within the selecton")
+            EntitiePlugin.Onmsgbox(self, "No Entities", "No entities were found in the selection.")
             return
 
     def _move_copy_entitie_data(self, event, copy=False):
-        res = EntitiePlugin.important_question(self)
-        if res == False:
+        index = self.ui_entitie_choice_list.GetSelection()
+        if index == wx.NOT_FOUND:
+            return
+        data = from_snbt(self.EntyData[index])
+        ox, _, oz = data['Pos']
+        src = block_coords_to_chunk_coords(math.floor(float(ox)), math.floor(float(oz)))
+        coords = [float(field.GetValue().replace(" " + axis, ""))
+                  for field, axis in zip((self._X, self._Y, self._Z), "XYZ")]
+        dest = block_coords_to_chunk_coords(math.floor(coords[0]), math.floor(coords[2]))
+        data['Pos'] = ListTag([DoubleTag(value) for value in coords])
+        if EntitiePlugin.important_question(self) is False:
             return
         try:
-            setdata = from_snbt(self.EntyData[self.ui_entitie_choice_list.GetSelection()])
-        except:
-            setdata = self.EntyData[self.ui_entitie_choice_list.GetSelection()]
-        ox, oy, oz = setdata.get('Pos')
-        nx = self._X.GetValue().replace(" X", "")
-        ny = self._Y.GetValue().replace(" Y", "")
-        nz = self._Z.GetValue().replace(" Z", "")
-        location = TAG_List([TAG_Double(float(nx)), TAG_Double(float(ny)), TAG_Double(float(nz))])
-
-        setdata["Pos"] = location
-        data_nbt_ = setdata
-
-        cx, cz = block_coords_to_chunk_coords(float(ox), float(oz))
-        rx, rz = world_utils.chunk_coords_to_region_coords(cx, cz)
-
-        self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz))
-        nbt_reg = self.Entities_region.get_chunk_data(cx % 32, cz % 32)
-        main_uuid = data_get('UUID')
-        if copy:
-            pass
-        else:
-            if self.world.level_wrapper.version >= 2730:
-                for i, x in enumerate(nbt_reg['Entities']):
-                    if main_uuid == x.get('UUID'):
-                        nbt_reg['Entities'].pop(i)
+            if copy:
+                self._append_entity(data, True)
             else:
-                for i, x in enumerate(nbt_reg['Level']['Entities']):
-                    if main_uuid == x.get('UUID'):
-                        nbt_reg['Level']['Entities'].pop(i)
-
-        self.Entities_region.put_chunk_data(cx % 32, cz % 32, nbt_reg)
-        self.Entities_region.save()
-        cx, cz = block_coords_to_chunk_coords(float(nx), float(nz))
-        rx, rz = world_utils.chunk_coords_to_region_coords(cx, cz)
-        file_exists = exists(self.get_dim_vpath_java_dir(rx, rz))
-        if file_exists:
-            self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz))
-            if self.Entities_region.has_chunk(cx % 32, cz % 32):
-                nbt_reg = self.Entities_region.get_chunk_data(cx % 32, cz % 32)
-                if copy:
-                    uu_id = uuid.uuid4()
-                    q, w, e, r = struct.unpack('>iiii', uu_id.bytes)
-                    setdata['UUID'] = IntTag_Array(
-                        [IntTag(q), IntTag(w), IntTag(e),
-                         IntTag(r)])
-                if self.world.level_wrapper.version >= 2730:
-                    nbt_reg['Entities'].append(setdata)
+                region, record, entries = self._entity_chunk(src)
+                uid = data.get('UUID')
+                matches = [i for i, entry in enumerate(entries) if uid is not None and entry.get('UUID') == uid]
+                if len(matches) != 1:
+                    EntitiePlugin.Onmsgbox(self, "Move Unavailable", "Reload the entities and select a unique entry.")
+                    return
+                if src == dest:
+                    entries[matches[0]] = data
                 else:
-                    nbt_reg['Level']['Entities'].append(setdata)
-                self.Entities_region.put_chunk_data(cx % 32, cz % 32, nbt_reg)
-                self.Entities_region.save()
-            else:
-                if self.world.level_wrapper.version >= 2730:
-                    new_data = CompoundTag({})
-                    new_data['Position'] = from_snbt(f'[I; {cx}, {cz}]')
-                    new_data['DataVersion'] = IntTag(self.world.level_wrapper.version)
-                    new_data['Entities'] = ListTag([])
-                    new_data['Entities'].append(setdata)
-                    self.Entities_region.put_chunk_data(cx % 32, cz % 32, new_data)
-                    self.Entities_region.save()
-                else:
-                    print("This Java Edition version requires an existing chunk.")
-        else:
-            if self.world.level_wrapper.version >= 2730:
-                self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz), create=True)
-                new_data = CompoundTag({})
-                new_data['Position'] = from_snbt(f'[I; {cx}, {cz}]')
-                new_data['DataVersion'] = IntTag(self.world.level_wrapper.version)
-                new_data['Entities'] = ListTag([])
-                new_data['Entities'].append(setdata)
-                self.Entities_region.put_chunk_data(cx % 32, cz % 32, new_data)
-                self.Entities_region.save()
-                print(f'SAVED CHUNK NEW FILE file r.{rx}, {rz} Chunk: {cx}, {cz}')
-            else:
-                print("This Java Edition version requires an existing region file.")
-
+                    self._append_entity(data, False)
+                    # The destination can share this region file. Reopen it before writing the source.
+                    region, record, entries = self._entity_chunk(src)
+                    entries.pop(matches[0])
+                region.put_chunk_data(src[0] % 32, src[1] % 32, record)
+                region.save()
+        except ChunkDoesNotExist:
+            EntitiePlugin.Onmsgbox(self, "Missing Chunk", "The source or destination chunk is missing.")
+            return
         self.world.save()
         self._load_entitie_data(event, False, self.get_all_flag)
 
@@ -16071,38 +16036,25 @@ class Java(wx.Panel):
         full_path = os.path.join(path, dim, version, file)
         return full_path
 
-    def java_get_ver_path_data(self, nbt):
-
-        if self.world.level_wrapper.version >= 2730:
-            return get('Entities')
-        else:
-            return get("Level").get('Entities')
-
-    def java_set_ver_path_data(self, add, this):
-
-        if self.world.level_wrapper.version >= 2730:
-            if this == None:
-                add = ListTag([])
-            add.append(this)
-        else:
-            if this == None:
-                return
-            add.append(this)
-        return add
-
     def delete_un_or_selected_entities(self, event, unseleted):
-        res = EntitiePlugin.important_question(self)
-        if res == False:
+        if not self.canvas.selection.selection_group:
+            if not unseleted:
+                EntitiePlugin.Onmsgbox(self, "No Selection", "Select chunks before deleting their entities.")
+                return
+            if EntitiePlugin.con_boc(self, "No Selection",
+                                     f"Delete all entities in {self.canvas.dimension}? This cannot be undone."):
+                return
+        if EntitiePlugin.important_question(self) is False:
             return
         chunk_regon_dict = collections.defaultdict(list)
         if unseleted:
             chunks = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
-            selected = self.canvas.selection.selection_group.chunk_locations()
+            selected = set(self.canvas.selection.selection_group.chunk_locations())
         else:
             chunks = self.canvas.selection.selection_group.chunk_locations()
             selected = []
         for xc, xz in chunks:
-            rx, rz = world_utils.chunk_coords_to_region_coords(xc, xz)
+            rx, rz = chunk_coords_to_region_coords(xc, xz)
             the_file = self.get_dim_vpath_java_dir(rx, rz)
             file_exists = exists(the_file)
             if file_exists:
@@ -16124,117 +16076,46 @@ class Java(wx.Panel):
         self._load_entitie_data(event, False, self.get_all_flag)
 
     def _imp_entitie_data(self, _):
-
-        dlg = ExportImportCostomDialog(None)
-        dlg.InitUI(2)
-        res = dlg.ShowModal()
-        snbt_list = b''
-        if dlg.nbt_file.GetValue():
-            res = EntitiePlugin.important_question(self)
-            if res == False:
+        mode = _entity_file_mode(2, java=True)
+        if mode == "nbt_file":
+            if self._import_nbt(_):
+                EntitiePlugin.Onmsgbox(self, "NBT Import", "Structure imported.")
+        elif mode == "list":
+            lines = EntitiePlugin.load_entities_export(self)
+            if not lines:
                 return
-            try:
-                self._import_nbt(_)
-            except ValueError as e:
-                EntitiePlugin.Onmsgbox(self, "No Selection",
-                                       "You must select a area in the world to start from, \n Note: Just one block will work. It builds from the south / west")
-            return
-
-        if dlg.list.GetValue():
-            res = EntitiePlugin.important_question(self)
-            if res == False:
+            entities = [from_snbt(line) for line in lines if line.strip()]
+            if not entities or EntitiePlugin.important_question(self) is False:
                 return
-            fdlg = wx.FileDialog(self, "Import Entities from a line list of snbt", "", "",
-                                 f"SNBT (*.snbt_{self.world.level_wrapper.platform})|*.*", wx.FD_OPEN)
-            if fdlg.ShowModal() == wx.ID_OK:
-                pathto = fdlg.GetPath()
-            else:
-                return
-            with open(pathto, "r") as tfile:
-                snbt_list = tfile.readlines()
-            loaction_dict = collections.defaultdict(list)
-            for line in snbt_list:
-                nbt_ = from_snbt(line)
-                x, y, z = nbt_.get('Pos').value
-                uu_id = uuid.uuid4()
-                q, w, e, r = struct.unpack('>iiii', uu_id.bytes)
-                nbt_['UUID'] = IntTag_Array(
-                    [IntTag(q), IntTag(w), IntTag(e), IntTag(r)])
-                bc, bz = block_coords_to_chunk_coords(x, z)
-                rx, rz = world_utils.chunk_coords_to_region_coords(bc, bz)
-                l_nbt_ = {}
-                l_nbt_[(bc, bz)] = nbt_
-                loaction_dict[(rx, rz)].append(l_nbt_)
-
-            for rx, rz in loaction_dict.keys():
-                file_exists = exists(self.get_dim_vpath_java_dir(rx, rz))
-                if file_exists:
-                    for di in loaction_dict[(rx, rz)]:
-                        for k, v in di.items():
-                            cx, cz = k
-                            nbt_data = v
-                            self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz))
-                            if self.Entities_region.has_chunk(cx % 32, cz % 32):
-                                nbtdata = self.Entities_region.get_chunk_data(cx % 32, cz % 32)
-                                entitiedata = self.java_get_ver_path_data(nbtdata)
-                                newData = self.java_set_ver_path_data(entitiedata, nbt_data)
-                                self.Entities_region.put_chunk_data(cx % 32, cz % 32, nbtdata)
-                                self.Entities_region.save()
-                else:
-                    if self.world.level_wrapper.version >= 2730:
-                        new_data = CompoundTag({})
-                        new_data['Position'] = from_snbt(f'[I; {cx}, {cz}]')
-                        new_data['DataVersion'] = IntTag(self.world.level_wrapper.version)
-                        new_data['Entities'] = ListTag([])
-                        new_data['Entities'].append(nbt_data)
-                        self.Entities_region.put_chunk_data(cx % 32, cz % 32, new_data)
-                        self.Entities_region.save()
-                        print(f'SAVED CHUNK file r.{rx}, {rz} Chunk: {cx}, {cz}, world genoration my kill entitiy')
-                    else:
-                        mc_id = new_data.get('id')
-                        print(f'NO CHUNK DATA file r.{rx}, {rz} Chunk: {cx} , {cz} , pos: {(x, y, z)} , id: {mc_id}')
-
-            self.canvas.run_operation(lambda: self._refresh_chunk_now(self.canvas.dimension, self.world, cx, cz))
-            self.world.save()
-            EntitiePlugin.Onmsgbox(self, "SNBT LIST", "Import Complete.")
-
-        if dlg.ms_file.GetValue():
-            snbt_list = []
-            fdlg = wx.FileDialog(self, "Add Entities into a MCStructure File", "", "",
-                                 "MCstructure files(*.mcstructure)|*.*", wx.FD_OPEN)
-            if fdlg.ShowModal() == wx.ID_OK:
-                pathto = fdlg.GetPath()
-            else:
-                return
-            with open(pathto, "rb") as tfile:
-                snbt_list = tfile.read()
-                tfile.close()
-            anbt_ = amulet_load(snbt_list, compressed=False, little_endian=True)
-            sx, sy, sz = aget("structure_world_origin")
-            egx, egy, egz = aget("size")
-            ex, ey, ez = sx - egx, sy - egy, sz - egz
-            group = []
-            self.canvas.camera.set_location((sx, 70, sz))
+            self.set_entities_nbt(entities)
+            EntitiePlugin.Onmsgbox(self, "Entity Import", "Import complete.")
+        elif mode == "ms_file":
+            # This action selects the original area without writing Java Edition data into a Bedrock Edition file.
+            with wx.FileDialog(self, "Select an MCStructure File", "", "",
+                               "MCStructure files (*.mcstructure)|*.mcstructure", wx.FD_OPEN) as dialog:
+                if dialog.ShowModal() != wx.ID_OK:
+                    return
+                data = load(dialog.GetPath(), compressed=False, little_endian=True).compound
+            start = tuple(int(v) for v in data["structure_world_origin"])
+            end = tuple(a + int(b) for a, b in zip(start, data["size"]))
+            self.canvas.camera.set_location((start[0], 70, start[2]))
             self.canvas.camera._notify_moved()
-            s, e = (int(sx), int(sy), int(sz)), (int(ex), int(ey), int(ez))
-            group.append(SelectionBox(s, e))
-            sel_grp = SelectionGroup(group)
-            self.canvas.selection.set_selection_group(sel_grp)
+            self.canvas.selection.set_selection_group(SelectionGroup([SelectionBox(start, end)]))
+            EntitiePlugin.Onmsgbox(self, "Area Selected", "Selected the original structure area. The file was unchanged.")
 
     def _exp_entitie_data(self, _):
-
-        dlg = ExportImportCostomDialog(None)
-        dlg.InitUI(1)
-        res = dlg.ShowModal()
-        chunks_to_backup = []
-        if dlg.all_chunks.GetValue():
+        mode = _entity_file_mode(1)
+        if mode == "selected_chunks" and not self.canvas.selection.selection_group:
+            EntitiePlugin.Onmsgbox(self, "No Selection", "Select chunks to export first.")
+            return
+        if mode == "all_chunks":
             chunks_to_backup = [x for x in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
-        elif dlg.selected_chunks.GetValue():
+        elif mode == "selected_chunks":
             chunks_to_backup = self.canvas.selection.selection_group.chunk_locations()
-        elif dlg.all_entities_nbt.GetValue():
+        elif mode == "all_entities_nbt":
             self._export_ALL_nbt(_)
             return
-        elif dlg.nbt_file_option.GetValue():
+        elif mode == "nbt_file_option":
             self._export_nbt(_)
             return
         else:
@@ -16243,10 +16124,10 @@ class Java(wx.Panel):
         self.nbt_data = []
         regon_dict = collections.defaultdict(list)
         for cx, cz in chunks_to_backup:
-            rx, rz = world_utils.chunk_coords_to_region_coords(cx, cz)
+            rx, rz = chunk_coords_to_region_coords(cx, cz)
             regon_dict[(rx, rz)].append((cx, cz))
         for rx, rz in regon_dict.keys():
-            entitiesPath = self.get_dim_vpath_java_dir(rx, rz)
+            entitiesPath = self.get_dim_vpath_java_dir(rx, rz)  # full path for file
             file_exists = exists(entitiesPath)
 
             if file_exists:
@@ -16262,8 +16143,11 @@ class Java(wx.Panel):
                         if len(self.nbt_data) > 0:
                             for x in self.nbt_data:
                                 snbt_lines += x.to_snbt() + "\n"
-        EntitiePlugin.save_entities_export(self, snbt_lines)
-        EntitiePlugin.Onmsgbox(self, "SNBT LIST", "Export Complete.")
+        if not snbt_lines:
+            EntitiePlugin.Onmsgbox(self, "No Entities", "No entities were found to export.")
+            return
+        if EntitiePlugin.save_entities_export(self, snbt_lines):
+            EntitiePlugin.Onmsgbox(self, "SNBT List", "Export complete.")
 
     def _save_data_to_world(self, _):
         res = EntitiePlugin.important_question(self)
@@ -16272,9 +16156,8 @@ class Java(wx.Panel):
         newData = NBTEditor.build_to(self.nbt_editor_instance, _)
         data = newData
         cx, cz = block_coords_to_chunk_coords(data.get("Pos")[0].value, data.get("Pos")[2].value)
-        loc = data.get("Pos")
         uuid = data.get("UUID")
-        rx, rz = world_utils.chunk_coords_to_region_coords(cx, cz)
+        rx, rz = chunk_coords_to_region_coords(cx, cz)
         self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz))
         self.old_to_new_data = self.Entities_region.get_chunk_data(cx % 32, cz % 32)
         if self.world.level_wrapper.version >= 2730:
@@ -16286,161 +16169,21 @@ class Java(wx.Panel):
                 if o.get("UUID") == uuid:
                     self.old_to_new_data["Level"]['Entities'][i] = data
         self.EntyData[self.ui_entitie_choice_list.GetSelection()] = newData
-        self.Entities_region.put_chunk_data(cx % 32, cz % 32, self.old_to_new_data)
-        self.Entities_region.save()
+        self.Entities_region.put_chunk_data(cx % 32, cz % 32, self.old_to_new_data)  # Restores data to its original location.
+        self.Entities_region.save()  # Saves region data.
         self.world.save()
         EntitiePlugin.Onmsgbox(self, "Operation complete",
-                               "The operation has completed without error:\n Save world to see the changes")
+                               "The operation finished.\nSave the world to see the changes.")
 
     def _export_ALL_nbt(self, _):
         wx.MessageBox("Exporting all entities as one NBT file is unavailable in Java Edition.",
                       "Export Unavailable", wx.OK | wx.ICON_INFORMATION)
 
     def _export_nbt(self, _):
-        entities = ListTag([])
-        blocks = ListTag([])
-        palette = ListTag([])
-        DataVersion = IntTag(2975)
-        selection = self.canvas.selection.selection_group.to_box()
-        pallet_key_map = collections.defaultdict(list)
-        nbt_state_map = collections.defaultdict(list)
-        indx = 0
-        sx, sy, sz = 0, 0, 0
-        reps = EntitiePlugin.con_boc(self, "Air Blocks", 'Do you want to encude air block?')
-        mx, my, mz = self.canvas.selection.selection_group.to_box().shape
-        block_pos = []
-        for x in range(0, (mx)):
-            for y in range(0, (my)):
-                for z in range(0, (mz)):
-                    block_pos.append((x, y, z))
-        entities = self.get_entities_nbt(block_pos)
-        prg_max = len(block_pos)
-        prg_pre = 0
-        prg_pre_th = len(block_pos) / 100
-        self.prog = wx.ProgressDialog("Saving blocks", str(0) + " of " + str(prg_max),
-                                      style=wx.PD_AUTO_HIDE | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME | wx.PD_REMAINING_TIME)
-        self.prog.Show(True)
-        for i, (s, b) in enumerate(zip(selection, block_pos)):
-            if self.prog.WasCancelled():
-                self.prog.Hide()
-                self.prog.Destroy()
-                break
-            if i >= prg_pre_th:
-                prg_pre_th += len(block_pos) / 100
-                prg_pre += 1
-                self.prog.Update(prg_pre, "Saving blocks " + str(i) + " of " + str(prg_max))
-            block, blockEntity = self.world.get_version_block(s[0], s[1], s[2], self.canvas.dimension,
-                                                              ("java", (1, 18, 0)))
-            if not reps:
-                check_string = ""
-            else:
-                check_string = 'minecraft:air'
-            if str(block) != check_string:
-                if pallet_key_map.get((block.namespaced_name, str(block.properties))) == None:
-                    pallet_key_map[(block.namespaced_name, str(block.properties))] = indx
-                    indx += 1
-                    palette_Properties = amulet_TAG_Compound(
-                        {'Properties': from_snbt(str(block.properties)),
-                         'Name': amulet_TAG_String(block.namespaced_name)})
-                    palette.append(palette_Properties)
-                state = pallet_key_map[(block.namespaced_name, str(block.properties))]
-
-                if blockEntity == None:
-                    blocks_pos = amulet_TAG_Compound({'pos': ListTag(
-                        [IntTag(b[0]), IntTag(b[1]),
-                         IntTag(b[2])]), 'state': IntTag(state)})
-                    blocks.append(blocks_pos)
-                else:
-                    blocks_pos = amulet_TAG_Compound({'nbt': from_snbt(blockEntity.to_snbt()),
-                                                      'pos': ListTag(
-                                                          [IntTag(b[0]),
-                                                           IntTag(b[1]),
-                                                           IntTag(b[2])]),
-                                                      'state': IntTag(state)})
-                    blocks.append(blocks_pos)
-        prg_pre = 99
-        self.prog.Update(prg_pre, "Finishing Up " + str(i) + " of " + str(prg_max))
-        size = ListTag([IntTag(mx), IntTag(my), IntTag(mz)])
-
-        save_it = CompoundTag({})
-        save_it['size'] = size
-        save_it['entities'] = entities
-        save_it['blocks'] = blocks
-        save_it['palette'] = palette
-        save_it['DataVersion'] = DataVersion
-        raw_data = save_it.save_to(compressed=True, little_endian=False)
-        prg_pre = 100
-        self.prog.Update(prg_pre, "Done")
-        pathto = ""
-        fdlg = wx.FileDialog(self, "Save As .nbt", "", "", "nbt files(*.nbt)|*.*", wx.FD_SAVE)
-        if fdlg.ShowModal() == wx.ID_OK:
-            pathto = fdlg.GetPath()
-        else:
-            return False
-        if ".nbt" not in pathto:
-            pathto = pathto + ".nbt"
-        with open(pathto, "wb") as tfile:
-            tfile.write(raw_data)
-            tfile.close()
-
-        wx.MessageBox("Save Complete", "No Issues", wx.OK | wx.ICON_INFORMATION)
+        _export_structure(self)
 
     def _import_nbt(self, _):
-
-        fdlg = wx.FileDialog(self, "Load .nbt", "", "", "nbt files(*.nbt)|*.*", wx.FD_OPEN)
-        if fdlg.ShowModal() == wx.ID_OK:
-            pathto = fdlg.GetPath()
-            nbt_ = amulet_load(pathto, compressed=True, little_endian=False, )
-            block_platform = "java"
-            block_version = (1, 18, 0)
-            b_pos = []
-            palette = []
-            Name = []
-            enbt_ = []
-            xx = self.canvas.selection.selection_group.min_x
-            yy = self.canvas.selection.selection_group.min_y
-            zz = self.canvas.selection.selection_group.min_z
-            reps = EntitiePlugin.con_boc(self, "Air Blocks", 'Do you want to encude air block?')
-            for x in get('blocks'):
-                if nbt['palette'][int(x.get('state'))].get('Properties') != None:
-                    palette.append(
-                        dict(from_snbt(nbt['palette'][int(x.get('state'))]['Properties'].to_snbt())))
-                else:
-                    palette.append(None)
-                b_pos.append(x.get('pos'))
-                Name.append(nbt['palette'][int(x.get('state'))]['Name'])
-                if x.get('nbt') != None:
-                    name = str(nbt['palette'][int(x.get('state'))]['Name']).split(':')
-
-                    blockEntity = BlockEntity(name[0], name[1].replace('_', '').capitalize(), 0, 0, 0,
-                                              amulet_NBTFile(x.get('nbt')))
-                    eappend(blockEntity)
-                else:
-                    eappend(None)
-
-            if not reps:
-                check_string = ""
-            else:
-                check_string = 'minecraft:air'
-            for x in zip(b_pos, palette, Name, enbt):
-                if x[1] != check_string:
-                    block = Block(str(x[2]).split(':')[0], str(x[2]).split(':')[1], x[1])
-                    self.world.set_version_block(xx + x[0][0], yy + x[0][1], zz + x[0][2], self.canvas.dimension,
-                                                 (block_platform, block_version), block, x[3])
-
-            self.canvas.run_operation(lambda: self._refresh_chunk_now(self.canvas.dimension, self.world, xx, zz))
-            self.world.save()
-            e_nbt_list = []
-            for x in get('entities'):
-                if str(x) != '':
-                    e_nbt_ = x.get('nbt')
-                    nxx, nyy, nzz = x.get('pos').value
-
-                    x['nbt']['Pos'] = ListTag([amulet_TAG_Double(float(nxx + xx)),
-                                                       amulet_TAG_Double(float(nyy + yy)),
-                                                       amulet_TAG_Double(float(nzz + zz))])
-                    e_nbt_list.append(x['nbt'])
-            self.set_entities_nbt(e_nbt_list)
+        return _import_structure(self, DoubleTag)
 
     def _refresh_chunk_now(self, dimension, world, x, z):
         cx, cz = block_coords_to_chunk_coords(x, z)
@@ -16456,133 +16199,65 @@ class Java(wx.Panel):
             dim = b''
         return dim
 
-    def get_entities_nbt(self, rpos):
-        mapdic = collections.defaultdict()
-
-        entities = ListTag([])
-        selection = self.canvas.selection.selection_group.to_box()
-        for o, n in zip(selection, rpos):
-            mapdic[o] = n
-        chunk_min, chunk_max = self.canvas.selection.selection_group.min, \
-            self.canvas.selection.selection_group.max
-        min_chunk_cords, max_chunk_cords = block_coords_to_chunk_coords(chunk_min[0], chunk_min[2]), \
-            block_coords_to_chunk_coords(chunk_max[0], chunk_max[2])
-        cl = self.canvas.selection.selection_group.chunk_locations()
-        self.found_entities = ListTag([])
-        self.nbt_data = []
-        for cx, cz in cl:
-            rx, rz = world_utils.chunk_coords_to_region_coords(cx, cz)
-            self.Entities_region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz))
-            self.nbt_data_full = self.Entities_region.get_chunk_data(cx % 32, cz % 32)
-
-            if self.Entities_region.has_chunk(cx % 32, cz % 32):
-                if self.world.level_wrapper.version >= 2730:
-                    self.nbt_data = self.nbt_data_full['Entities']
-                else:
-                    self.nbt_data = self.nbt_data_full["Level"]['Entities']
-                if len(self.nbt_data) > 0:
-                    for x in self.nbt_data:
-                        self.found_entities.append(x)
-
-        if len(self.found_entities) == 0:
-            return ListTag([])
-        entities = ListTag([])
-        for nbt_data in self.found_entities:
-            x, y, z = math.floor(nbt_data.get('Pos')[0].value), math.floor(
-                nbt_data.get('Pos')[1].value), math.floor(nbt_data.get('Pos')[2].value)
-            if (x, y, z) in selection:
-                new_pos = mapdic[(x, y, z)]
-                nbt_pos = ListTag([amulet_TAG_Double(sum([new_pos[0],
-                                                                  math.modf(abs(nbt_data.get("Pos")[0].value))[0]])),
-                                           amulet_TAG_Double(sum([new_pos[1],
-                                                                  math.modf(abs(nbt_data.get("Pos")[1].value))[0]])),
-                                           amulet_TAG_Double(sum([new_pos[2],
-                                                                  math.modf(abs(nbt_data.get("Pos")[2].value))[0]]))])
-                nbt_block_pos = ListTag([IntTag(new_pos[0]),
-                                                 IntTag(new_pos[1]),
-                                                 IntTag(new_pos[2])])
-                nbt_nbt_ = from_snbt(nbt_data.to_snbt())
-                main_entry = CompoundTag()
-                main_entry['nbt'] = nbt_nbt
-                main_entry['blockPos'] = nbt_block_pos
-                main_entry['pos'] = nbt_pos
-                entities.append(main_entry)
-
+    def get_entities_nbt(self):
+        """Keeps fractional positions intact, including locations west or north of zero."""
+        entities = ListTag()
+        box = self.canvas.selection.selection_group.to_box()
+        for cx, cz in box.chunk_locations():
+            region = AnvilRegion(self.get_dim_vpath_java_dir(*chunk_coords_to_region_coords(cx, cz)))
+            if not region.has_chunk(cx % 32, cz % 32):
+                continue
+            data = region.get_chunk_data(cx % 32, cz % 32).compound
+            level = data if self.world.level_wrapper.version >= 2730 else data['Level']
+            for entity in level.get('Entities', ()):
+                if tuple(math.floor(float(v)) for v in entity['Pos']) not in box:
+                    continue
+                pos = [float(v) - int(low) for v, low in zip(entity['Pos'], box.min)]
+                entities.append(CompoundTag({
+                    'nbt': entity,
+                    'blockPos': ListTag([IntTag(math.floor(v)) for v in pos]),
+                    'pos': ListTag([DoubleTag(v) for v in pos]),
+                }))
         return entities
 
+    def _entity_chunk(self, coords, create=False):
+        """Opens the right region. Only separate entity files can start with an empty chunk."""
+        cx, cz = coords
+        path = self.get_dim_vpath_java_dir(*chunk_coords_to_region_coords(cx, cz))
+        region = AnvilRegion(path)
+        modern = self.world.level_wrapper.version >= 2730
+        if region.has_chunk(cx % 32, cz % 32):
+            record = region.get_chunk_data(cx % 32, cz % 32)
+        elif create and modern:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            record = NamedTag(CompoundTag({
+                'Position': IntArrayTag([cx, cz]),
+                'DataVersion': IntTag(self.world.level_wrapper.version),
+            }))
+        else:
+            raise ChunkDoesNotExist(f"Missing chunk at {cx}, {cz}.")
+        level = record.compound if modern else record.compound['Level']
+        return region, record, level.setdefault('Entities', ListTag())
+
+    def _append_entity(self, data, new_uuid):
+        """Writes the destination first so a failed transfer leaves the original in place."""
+        x, _, z = data['Pos']
+        coords = block_coords_to_chunk_coords(math.floor(float(x)), math.floor(float(z)))
+        region, record, entries = self._entity_chunk(coords, create=True)
+        if new_uuid:
+            data['UUID'] = IntArrayTag(struct.unpack('>iiii', uuid.uuid4().bytes))
+        entries.append(data)
+        cx, cz = coords
+        region.put_chunk_data(cx % 32, cz % 32, record)
+        region.save()
+
     def set_entities_nbt(self, entities_list):
-        entcnt = 0
-        if self.world.level_wrapper.platform == "java":
-            path = self.world.level_wrapper.path
-            self.version_path = ""
-            if self.world.level_wrapper.version >= 2730:
-                self.version_path = "entities"
-            else:
-                self.version_path = "region"
-            for nbt_data in entities_list:
-                import uuid
-                uu_id = uuid.uuid4()
-                q, w, e, r = struct.unpack('>iiii', uu_id.bytes)
-                nbt_data['UUID'] = IntArrayTag(
-                    [IntTag(q), IntTag(w), IntTag(e), IntTag(r)])
-                x, y, z = math.floor(nbt_data.get('Pos')[0].value), math.floor(
-                    nbt_data.get('Pos')[1].value), math.floor(nbt_data.get('Pos')[2].value)
-                cx, cz = block_coords_to_chunk_coords(x, z)
-                rx, rz = world_utils.chunk_coords_to_region_coords(cx, cz)
-                entitiesPath = self.get_dim_vpath_java_dir(rx, rz)
-                file_exists = exists(entitiesPath)
-                if file_exists:
-                    self.Entities_region = AnvilRegion(entitiesPath)
-                    if self.Entities_region.has_chunk(cx % 32, cz % 32):
-                        self.chunk_raw = self.Entities_region.get_chunk_data(cx % 32, cz % 32)
-                        if self.world.level_wrapper.version >= 2730:
-                            if not self.chunk_raw.get('Entities'):
-                                self.chunk_raw['Entities'] = ListTag([])
+        """Gives imported entities fresh identifiers even when their region is new."""
+        for data in entities_list:
+            self._append_entity(data, True)
+        self.world.save()
+        self._load_entitie_data('0', False, self.get_all_flag)
 
-                            self.chunk_raw['Entities'].append(nbt_data)
-
-                            self.Entities_region.put_chunk_data(cx % 32, cz % 32, self.chunk_raw)
-                            self.Entities_region.save()
-                            print(f' 1 SAVED CHUNK NEW FILE file r.{rx}, {rz} Chunk: {cx}, {cz}')
-                        else:
-                            if not self.chunk_raw.get('Level').get('Entities'):
-                                self.chunk_raw["Level"]['Entities'] = ListTag([])
-                            self.chunk_raw["Level"]['Entities'].append(nbt_data)
-                            self.Entities_region.put_chunk_data(cx % 32, cz % 32, self.chunk_raw)
-                            self.Entities_region.save()
-                            print(self.chunk_raw["Level"])
-                            print(f' 2 SAVED CHUNK NEW FILE file r.{rx}, {rz} Chunk: {cx}, {cz}')
-                    else:
-                        if self.world.level_wrapper.version >= 2730:
-                            self.Entities_region = AnvilRegion(entitiesPath, create=True)
-                            new_data = CompoundTag({})
-                            new_data['Position'] = from_snbt(f'[I; {cx}, {cz}]')
-                            new_data['DataVersion'] = IntTag(self.world.level_wrapper.version)
-                            new_data['Entities'] = ListTag([])
-                            new_data['Entities'].append(nbt_data)
-                            self.Entities_region.put_chunk_data(cx % 32, cz % 32, new_data)
-                            self.Entities_region.save()
-                            print(f' 3 SAVED CHUNK NEW FILE file r.{rx}, {rz} Chunk: {cx}, {cz}')
-                        else:
-                            print(
-                                f'4 NO CHUNK DATA file r.{rx}, {rz} Chunk: {cx} , {cz} ')
-
-                else:
-                    if self.world.level_wrapper.version >= 2730:
-                        new_data = CompoundTag({})
-                        new_data['Position'] = from_snbt(f'[I; {cx}, {cz}]')
-                        new_data['DataVersion'] = IntTag(self.world.level_wrapper.version)
-                        new_data['Entities'] = ListTag([])
-                        new_data['Entities'].append(nbt_data)
-
-                        self.Entities_region.put_chunk_data(cx % 32, cz % 32, new_data)
-                        self.Entities_region.save()
-                        print(f' 5 SAVED CHUNK NEW FILE file r.{rx}, {rz} Chunk: {cx}, {cz}')
-                    else:
-                        print(f' 6 NO CHUNK DATA file r.{rx}, {rz} Chunk: {cx} , {cz} ')
-
-            self.world.save()
-            self._load_entitie_data('0', False, self.get_all_flag)
 
 class EntitiePlugin(wx.Frame):
     def __init__(self, parent, canvas, world, *args, **kw):
@@ -16632,11 +16307,12 @@ class EntitiePlugin(wx.Frame):
         self.SetBackgroundColour((0, 0, 0))
 
         if self.platform == "bedrock":
-            self.operation = BedRock()
+            self.operation = BedRock(self)
         else:
-            self.operation = Java()
+            self.operation = Java(self)
             self.operation.lstOfE = self.lstOfE
 
+        self.operation.Hide()
         self.operation.world = self.world
         self.operation.canvas = self.canvas
         self.operation.EntyData = self.EntyData
@@ -16650,6 +16326,7 @@ class EntitiePlugin(wx.Frame):
         self._sizer_v_main = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer_v_main)
 
+        # Arranges the controls in separate, non-overlapping layout groups.
         self.left_sizer = wx.BoxSizer(wx.VERTICAL)
         self.right_sizer = wx.BoxSizer(wx.VERTICAL)
         self.top_sizer = wx.BoxSizer(wx.VERTICAL)
@@ -16870,16 +16547,8 @@ class EntitiePlugin(wx.Frame):
             pad,
         )
 
-        if self.world.level_wrapper.platform == "bedrock":
-            if self.world.level_wrapper.version < (1, 18, 30, 4, 0):
-                if hasattr(self, "list_dead"):
-                    self.list_dead.Hide()
-        elif self.world.level_wrapper.platform == "java":
-            if hasattr(self, "list_dead"):
-                self.list_dead.Hide()
-
         self.SetMinSize(self.FromDIP(wx.Size(620, 390)))
-
+        # Keeps the initial editor usable without opening an oversized frame.
         self.SetClientSize(self.FromDIP(wx.Size(700, 430)))
         self.Layout()
         self.Thaw()
@@ -16897,15 +16566,12 @@ class EntitiePlugin(wx.Frame):
         self._selection.enable()
 
     def con_boc(self, caption="", message=""):
-        r = wx.MessageDialog(
-            self, message,
-            caption,
-            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION
-        ).ShowModal()
-        if r != wx.ID_YES:
-            return True
-        else:
-            return False
+        """Returns False for Yes and True for any other response."""
+        dialog = wx.MessageDialog(self, message, caption, wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION)
+        try:
+            return dialog.ShowModal() != wx.ID_YES
+        finally:
+            dialog.Destroy()
 
     def update_player_data(self, new_data):
         self_ = self.Parent.Parent
@@ -16917,14 +16583,12 @@ class EntitiePlugin(wx.Frame):
             tree = self_.operation.nbt_editor_instance.tree
             index = 0
             p_type = None
-            the_sib_items = None
             nbt_path_keys = []
             if isinstance(tree.GetItemData(child), tuple):
                 name, data = tree.GetItemData(child)
                 nbt_path_keys.append(name)
             sibl = tree.GetItemParent(child)
             while sibl.IsOk():
-                the_sib_items = sibl
                 if isinstance(tree.GetItemData(sibl), tuple):
                     p_type = type(tree.GetItemData(sibl)[1])
                 else:
@@ -17037,7 +16701,6 @@ class EntitiePlugin(wx.Frame):
         wx.MessageBox(message, caption, wx.OK | wx.ICON_INFORMATION)
 
     def on_focus(self, evt):
-
         setdata = from_snbt(self.operation.EntyData[self.operation.ui_entitie_choice_list.GetSelection()])
         self.bottom_h.Detach(self.operation.nbt_editor_instance)
         self.bottom_h.Detach(self.operation.ui_entitie_choice_list)
@@ -17062,7 +16725,6 @@ class EntitiePlugin(wx.Frame):
         X = int(str(self.operation._X.GetValue()).replace(" X", "").split(".")[0])
         Y = int(str(self.operation._Y.GetValue()).replace(" Y", "").split(".")[0])
         Z = int(str(self.operation._Z.GetValue()).replace(" Z", "").split(".")[0])
-        blockPosdata = {}
         group = []
         xx, zz = 1, 1
         v = (
@@ -17101,9 +16763,7 @@ class EntitiePlugin(wx.Frame):
                 self.operation._Z.SetLabel(str(s_z_) + "." + str(fz).split('.')[1] + " Z")
 
     def save_entities_export(self, snbt_list):
-
         pathto = ""
-        fname = "one entity per line.snbt"
         fdlg = wx.FileDialog(self, "Export Entities", "", "",
                              f"SNBT (*.snbt_{self.world.level_wrapper.platform})|*.*", wx.FD_SAVE)
         if fdlg.ShowModal() == wx.ID_OK:
@@ -17131,13 +16791,10 @@ class EntitiePlugin(wx.Frame):
         return snbt_list
 
     def important_question(self):
-        dialog = wx.MessageDialog(self, "   Including entities directly edits the world and there is no (Ctrl-Z ) Undo."
-                                        "\n Would you like to save any current pending changes or discard them?"
-                                        "\n     This needs to remove all current undo points"
-                                        "\n To prevent conflicts that could occur"
-                                        "\n    I suggest making a .snbt list all chunk entities export, "
-                                        "\nso you can start over easy."
-                                        "\nWhat do you wish to do?", "NOTICE",
+        dialog = wx.MessageDialog(self, "This action changes entity data directly and cannot be undone.\n"
+                                        "Back up your world first. You can also export an .snbt list for all chunks.\n\n"
+                                        "Save or discard pending changes before continuing?\n"
+                                        "Both choices clear the undo history.", "Confirm Entity Changes",
                                   wx.ICON_EXCLAMATION | wx.YES_NO | wx.CANCEL | wx.CANCEL_DEFAULT)
         dialog.SetYesNoLabels('Save changes', 'Discard changes')
         responce = dialog.ShowModal()
@@ -17423,6 +17080,7 @@ class ProgressBar:
         self.pos_start = False
 
     def progress_bar(self, total, cnt, title=None, text=None, update_interval=50):
+        """Manages progress bar updates."""
         if self.prog and self.prog.WasCancelled():
             self.stop()
             return True
@@ -17461,6 +17119,7 @@ class ProgressBar:
         return True
 
     def start_progress(self, total, cnt, title, text, update_interval):
+        """Starts the progress dialog."""
         if total > update_interval:
             self.prog = wx.ProgressDialog(
                 f"{title}",
@@ -17471,6 +17130,7 @@ class ProgressBar:
             self.prog.Show(True)
 
     def update_progress(self, cnt, total, title, text, update_interval):
+        """Updates the progress dialog."""
         if cnt % update_interval == 0 or cnt == total:
             if self.prog:
                 if self.prog.WasCancelled():
@@ -17512,7 +17172,6 @@ class ProcessAnvilBD:
         return self.p_bar.progress_bar(total, cnt, title=title, text=text, update_interval=update_interval)
 
     def search_raw(self, block_search_keys, block_e_search_keys, search, mode, chunks_done=None):
-
         chunks = None
         self.found_data.clear()
         if mode <= 1:
@@ -17619,7 +17278,6 @@ class ProcessAnvilBD:
             return None, None
 
     def get_blocks_by_locations(self, data):
-
         new_data = UniqueObjectDict()
         location_dict = collections.defaultdict(lambda: collections.defaultdict(list))
         total = data.get_keys_len()
@@ -17675,7 +17333,6 @@ class ProcessAnvilBD:
         self.found_data.backup = new_data
 
     def fast_apply(self, old=None, new=None, mode=None, name=None, ex_old=None, ex_new=None, ex_name=None):
-
         if mode == 0:
             return
 
@@ -17745,7 +17402,6 @@ class ProcessAnvilBD:
             world_data.unload()
 
     def apply(self, mode):
-
         new_data = self.found_data.get_data()
         old_data = self.found_data.get_copy()
         changed_chunks = UniqueObjectDict()
@@ -17781,7 +17437,6 @@ class ProcessAnvilBD:
                         block_data, block_entitie = data['block_data'], data['entity_data']
                         old_data, old_entitie = data['old_block'], data['old_entity']
 
-                        change_needed = False
                         new_block_needed = True
                         sec = sections.get(cy)
                         if len(block_entitie) > 0:
@@ -17831,7 +17486,6 @@ class ProcessAnvilBD:
                                         new_block_needed = False
                                         if arr[ix][iy][iz] != inx:
                                             arr[ix][iy][iz] = inx
-                                            change_needed = True
                                         break
 
                                 if new_block_needed:
@@ -17890,30 +17544,27 @@ class ProcessLevelDB:
             return None
 
     def byte_dim(self):
+        """Uses the dimension's exact LevelDB suffix, including numbered Amulet dimensions."""
         dim = self.canvas.dimension
-        byte_dim = b''
+        if dim == "minecraft:overworld":
+            return b''
+        if dim == "minecraft:the_nether":
+            return struct.pack('<i', 1)
         if dim == "minecraft:the_end":
-            byte_dim = b'\x02\x00\x00\x00'
-        elif dim == "minecraft:the_nether":
-            byte_dim = b'\x01\x00\x00\x00'
-        return byte_dim
+            return struct.pack('<i', 2)
+        match = re.fullmatch(r'DIM(-?[0-9]+)', dim)
+        if match:
+            return struct.pack('<i', int(match.group(1)))
+        raise ValueError("The selected dimension has no known storage key.")
 
     def progress_bar(self, total, cnt, title=None, text=None, update_interval=50):
         return self.p_bar.progress_bar(total, cnt, title=title, text=text, update_interval=update_interval)
 
     def block_cords_to_bedrock_db_keys(self, cords):
-        dim = self.canvas.dimension
+        """Builds the subchunk and block entity keys for one dimension."""
         x, y, z = cords
-        if dim == "minecraft:the_nether":
-            be_key = struct.pack("<iiib", x, z, 1, 49)
-            sub_key = struct.pack("<iiibb", x, z, 1, 47, y)
-        elif dim == "minecraft:the_end":
-            be_key = struct.pack("<iiib", x, z, 2, 49)
-            sub_key = struct.pack("<iiibb", x, z, 2, 47, y)
-        else:
-            be_key = struct.pack("<iib", x, z, 49)
-            sub_key = struct.pack("<iibb", x, z, 47, y)
-        return sub_key, be_key
+        prefix = struct.pack('<ii', x, z) + self.byte_dim()
+        return prefix + struct.pack('<bb', 47, y), prefix + bytes([49])
 
     def get_v_off(self, data):
         version = data[0]
@@ -17927,6 +17578,7 @@ class ProcessLevelDB:
     def get_pallets_and_extra(self, raw_sub_chunk):
         block_pal_dat, block_bits, bpv = self.get_blocks(raw_sub_chunk)
 
+        # Unpacks the initial block palette data.
         if bpv < 1:
             pallet_size, pallet_data = 1, block_pal_dat
         else:
@@ -17938,6 +17590,7 @@ class ProcessLevelDB:
 
         blocks = [n.compound for n in nbt_p]
 
+        # Extra block data
         extra_blocks, extra_pnt_bits = [], None
         if pallet_data:
             block_pal_dat, extra_block_bits, bpv = self.get_blocks(pallet_data)
@@ -18026,7 +17679,6 @@ class ProcessLevelDB:
         return data[3:-1]
 
     def get_blocks_by_locations(self, data):
-
         location_dict = collections.defaultdict(list)
 
         for x, y, z in data.keys():
@@ -18040,18 +17692,19 @@ class ProcessLevelDB:
         for key, b_list in location_dict.items():
             sub_key, be_key = self.block_cords_to_bedrock_db_keys(key)
             for k, v in self.level_db.iterate(start=be_key, end=be_key + b'\xff\xff\xff'):
-                if k[-1] == 49:
+                if k == be_key:
                     data = unpack_nbt_list(v)
                     for nbt in data:
                         x, y, z = nbt.get('x').py_int, nbt.get('y').py_int, nbt.get('z').py_int
                         if (x, y, z) in b_list:
                             block_entity[(x, y, z)] = {"entity_data": nbt}
 
+            # Iterates over LevelDB block records.
             for k, v in self.level_db.iterate(start=sub_key, end=sub_key + b'\xff\xff\xff'):
-                if k[-2] == 47:
-
-                    level = struct.unpack('b', struct.pack('B', k[-1]))[0]
-                    blocks, block_bits, extra_blk, extra_blk_bits = self.get_pallets_and_extra(v[3:])
+                if k == sub_key:
+                    level = struct.unpack('b', k[-1:])[0]
+                    offset = self.get_v_off(v)
+                    blocks, block_bits, extra_blk, extra_blk_bits = self.get_pallets_and_extra(v[offset:])
                     cc, xx = struct.unpack('<ii', k[:8])
                     xc, xy, xz = cc * 16, level * 16, xx * 16
                     for bit, block in enumerate(blocks):
@@ -18065,7 +17718,8 @@ class ProcessLevelDB:
                                 extra_block = extra_blk[extra_blk_bits[x][y][z]] if (
                                     isinstance(extra_blk_bits, numpy.ndarray)) else CompoundTag({})
 
-                                entity_data = block_entity.get('entity_data') if block_entity else CompoundTag({})
+                                entity = block_entity.get((kx, ky, kz))
+                                entity_data = entity['entity_data'] if entity else CompoundTag({})
                                 new_data.add((kx, ky, kz), {
                                     'block_data': block_data,
                                     "extra_block": extra_block,
@@ -18074,7 +17728,7 @@ class ProcessLevelDB:
 
             cnt += 1
             stop = self.progress_bar(total, cnt,
-                                     text=f'Progress...', title='Matchin blocks', update_interval=200)
+                                     text=f'Progress...', title='Matching Blocks', update_interval=200)
             if stop:
                 break
 
@@ -18124,7 +17778,7 @@ class ProcessLevelDB:
             chunk_done.add(chunkkey)
 
             for k, v in self.level_db.iterate(start=chunkkey, end=chunkkey + b'\xff\xff\xff'):
-                if k[-1] == 49:
+                if k == chunkkey + bytes([49]):
                     if any(item.encode()[1:-1] in v for item in block_e_search_keys):
                         data = unpack_nbt_list(v)
 
@@ -18140,9 +17794,11 @@ class ProcessLevelDB:
                                     self.found_data.set_data(x, y, z, CompoundTag({}), CompoundTag({}), nbt,
                                                              create_backup=True)
 
+            # Iterates over LevelDB block records.
+
             for k, v in self.level_db.iterate(start=chunkkey, end=chunkkey + b'\xff\xff\xff'):
 
-                if k[-2] == 47 and len(k) == len(chunkkey) + 2:
+                if k[-2] == 47 and len(k) == len(chunkkey) + 2:  # sublevel chunks 16x16x16 blocks
 
                     if any(item.encode()[1:-1] in v for item in block_search_keys):
                         level = struct.unpack('b', struct.pack('B', k[-1]))[0]
@@ -18173,7 +17829,7 @@ class ProcessLevelDB:
             found_blocks = len(self.found_data.get_data())
             self.status = self.progress_bar(total, cnt,
                                             text=f'{search} found: {found_blocks}, Pause after: {pause_cnt} \n'
-                                                 f' ccncel will also pause')
+                                                 f'Cancel pauses the search. You can resume it later.')
             if self.status:
                 break
             if found_blocks > pause_cnt:
@@ -18191,88 +17847,103 @@ class ProcessLevelDB:
         else:
             return None, None
 
+    @staticmethod
+    def _replace_palette_entries(raw, rules):
+        """Replaces matching palette entries without changing block indexes or other layers."""
+        if len(raw) < 2 or raw[0] not in (8, 9):
+            return raw
+        # The newer header includes the vertical position before the first layer.
+        offset = 3 if raw[0] == 9 else 2
+        pieces = []
+        copied = 0
+        for layer in range(raw[1]):
+            header = raw[offset]
+            offset += 1
+            bits = header >> 1
+            if header & 1 or bits not in (0, 1, 2, 3, 4, 5, 6, 8, 16):
+                return raw
+            if bits:
+                # Each 32-bit word holds a whole number of palette indexes.
+                per_word = 32 // bits
+                offset += 4 * ((4096 + per_word - 1) // per_word)
+                count = struct.unpack_from('<I', raw, offset)[0]
+                offset += 4
+                if not 1 <= count <= 1 << bits:
+                    return raw
+            else:
+                # A uniform layer stores just one block, without a count or index array.
+                count = 1
+            rule = rules[layer] if layer < len(rules) else None
+            for _ in range(count):
+                start = offset
+                context = ReadContext()
+                record = load(raw[start:], compressed=False, little_endian=True,
+                              read_context=context, string_decoder=utf8_escape_decoder)
+                offset += context.offset
+                block = record.compound
+                if offset <= start or offset > len(raw) or not isinstance(block.get('name'), StringTag):
+                    return raw
+                if rule is None:
+                    continue
+                old, new = rule
+                if block['name'] != old['name'] or not isinstance(block.get('states'), CompoundTag):
+                    continue
+                states = old.get('states', CompoundTag())
+                wildcard = isinstance(states, StringTag) and states.py_str == '*'
+                if not wildcard and block['states'] != states:
+                    continue
+                # Retains this entry's version and any additional tags in their original order.
+                replacement = new.get('states', CompoundTag())
+                if block['name'] == new['name'] and block['states'] == replacement:
+                    continue
+                block['name'] = new['name']
+                block['states'] = replacement
+                pieces.append(raw[copied:start])
+                pieces.append(record.save_to(compressed=False, little_endian=True,
+                                             string_encoder=utf8_escape_encoder))
+                copied = offset
+        # Leaves the entire record unchanged if any bytes remain unaccounted for.
+        if not pieces or offset != len(raw):
+            return raw
+        pieces.append(raw[copied:])
+        return b''.join(pieces)
+
     def fast_apply(self, old=None, new=None, mode=None, name=None, ex_old=None, ex_new=None,
                    ex_name=None):
-        ignore_property = False
-        e_ignore_property = False
-        if new and old and name:
-            ignore_property = False
-            old['version'] = IntTag(self.block_version)
-            if old.get('states') == "*":
-                ignore_property = True
-            new['version'] = IntTag(self.block_version)
-            old_raw = old.to_nbt(compressed=False, little_endian=True)[:-5]
-            new_raw = new.to_nbt(compressed=False, little_endian=True)[:-5]
-
-        if ex_new and ex_old and ex_name:
-
-            ex_old['version'] = IntTag(self.block_version)
-            if ex_old.get('states') == "*":
-                e_ignore_property = True
-            ex_new['version'] = IntTag(self.block_version)
-            ex_old_raw = old.to_nbt(compressed=False, little_endian=True)[:-5]
-            ex_new_raw = new.to_nbt(compressed=False, little_endian=True)[:-5]
-
-        byte_dim = self.byte_dim()
-        if mode == 0:
-            pass
+        """Applies the main and extra rules independently in the current dimension."""
+        if mode == 1:
+            locations = self.canvas.selection.selection_group.chunk_locations()
+        elif mode == 2:
+            locations = self.world.all_chunk_coords(self.canvas.dimension)
         else:
-            if mode == 1:
-                chunks = [struct.pack('<ii', xx, zz) + byte_dim for (xx, zz) in
-                          self.canvas.selection.selection_group.chunk_locations()]
-            elif mode == 2:
-                chunks = [struct.pack('<ii', xx, zz) + byte_dim for (xx, zz) in
-                          self.world.all_chunk_coords(self.canvas.dimension)]
-            total = len(chunks)
-            cnt = 0
-            for chunkkey in chunks:
-                for k, v in self.level_db.iterate(start=chunkkey, end=chunkkey + b'\xff\xff\xff'):
-                    if k[-2] == 47:
-
-                        if new and old and name:
-                            if name in v:
-
-                                extra_block = v[1:2]
-                                if extra_block == b'\x01':
-                                    v = v.replace(old_raw, new_raw)
-                                    print(v)
-                                    print(old_raw == new_raw)
-                                    print(old_raw, new_raw)
-                                    self.level_db.put(k, v)
-                                elif extra_block == b'\x02':
-                                    bpv = struct.unpack("b", v[3:4])[0] >> 1
-                                    if bpv > 0:
-                                        bpw = 32 // bpv
-                                        wc = -(-4096 // bpw)
-                                        offset = wc * 4
-                                        end_of_palet = find_end_of_compounds(v[offset + 4:])
-
-                                        a = v[:end_of_palet + offset + 4].replace(old_raw, new_raw)
-
-                                        if ex_new and ex_old and ex_name:
-                                            v = a + v[end_of_palet + offset + 4:].replace(ex_old_raw, ex_new_raw)
-
-                                        else:
-                                            v = a + v[end_of_palet + offset + 4:]
-
-                                        self.level_db.put(k, v)
-
-                        elif ex_new and ex_old and ex_name:
-                            extra_block = v[1:2]
-                            if extra_block == b'\x02':
-                                if ex_name in v:
-                                    bpv = struct.unpack("b", v[3:4])[0] >> 1
-                                    if bpv > 0:
-                                        bpw = 32 // bpv
-                                        wc = -(-4096 // bpw)
-                                        offset = wc * 4
-                                        end_of_palet = find_end_of_compounds(v[offset + 4:])
-                                        b = v[:end_of_palet + offset + 4]
-                                        a = v[end_of_palet + offset + 4:].replace(ex_old_raw, ex_new_raw)
-                                        v = b + a
-                                        self.level_db.put(k, v)
-                cnt += 1
-                self.progress_bar(total, cnt, text="Chunk Progress...", title='Replaceing Blocks')
+            return
+        rules = ((old, new) if old and new and name else None,
+                 (ex_old, ex_new) if ex_old and ex_new and ex_name else None)
+        names = [rule[0]['name'].py_str.encode() for rule in rules if rule]
+        if not names:
+            return
+        dimension = self.byte_dim()
+        chunks = list(dict.fromkeys(locations))
+        skipped = 0
+        for number, (x, z) in enumerate(chunks, 1):
+            # Overworld keys have no dimension suffix. Both the record type and key length must match.
+            prefix = struct.pack('<ii', x, z) + dimension
+            for key, raw in self.level_db.iterate(start=prefix + bytes([47]), end=prefix + bytes([48])):
+                if len(key) != len(prefix) + 2 or not key.startswith(prefix + bytes([47])):
+                    continue
+                if not any(token in raw for token in names):
+                    continue
+                try:
+                    updated = self._replace_palette_entries(raw, rules)
+                except (IndexError, struct.error, NBTError, ValueError, TypeError, OverflowError, EOFError):
+                    skipped += 1
+                    continue
+                if updated != raw:
+                    self.level_db.put(key, updated)
+            if self.progress_bar(len(chunks), number, text="Chunk Progress...", title='Replacing Blocks'):
+                break
+        if skipped:
+            print(f"Fast Apply skipped {skipped} subchunks that could not be read.")
 
     def apply(self, mode):
         self.add_remove_version_tag()
@@ -18366,7 +18037,7 @@ class ProcessLevelDB:
                                 b_enty_list[i] = changed_chunks[(x, y, z)]['entity_data']
                                 not_exsist = False
                         if not_exsist:
-                            b_enty_list.append(en['entity_data'])
+                            b_enty_list.append(changed_chunks[(x, y, z)]['entity_data'])
                     elif is_in_new:
                         if len(changed_chunks[(x, y, z)]['entity_data']) > 0:
                             b_enty_list.append(changed_chunks[(x, y, z)]['entity_data'])
@@ -18380,11 +18051,12 @@ class ProcessLevelDB:
 
 class UniqueObjectDict:
     def __init__(self):
-
-        self.obj_dict = {}
-        self.obj_list = []
+        # Initializes separate data structures
+        self.obj_dict = {}  # Maps (x, y, z) keys to indices in obj_list
+        self.obj_list = []  # Stores unique dictionary objects
 
     def add(self, key, obj):
+        """Adds a dictionary object with the given (x, y, z) key."""
         if not isinstance(obj, dict):
             raise ValueError("Only dictionaries can be stored in UniqueObjectDict.")
 
@@ -18407,6 +18079,7 @@ class UniqueObjectDict:
                 d[key].pop(nbt_key, None)
 
     def get(self, key):
+        """Retrieves the dictionary object associated with the given (x, y, z) key."""
         index = self.obj_dict.get(key)
         if index is not None:
             return self.obj_list[index]
@@ -18416,18 +18089,23 @@ class UniqueObjectDict:
         return len(self.obj_dict)
 
     def keys(self):
+        """Returns an iterator of all keys."""
         return iter(self.obj_dict.keys())
 
     def items(self):
+        """Returns an iterator of key-value pairs (key, dict object)."""
         return ((key, self.obj_list[index]) for key, index in self.obj_dict.items())
 
     def __getitem__(self, key):
+        """Retrieves the dictionary object using index-style access."""
         return self.get(key)
 
     def __setitem__(self, key, value):
+        """Adds or updates the dictionary object using index-style access."""
         self.add(key, value)
 
     def __delitem__(self, key):
+        """Removes the dictionary object associated with the given (x, y, z) key."""
         if key in self.obj_dict:
             index = self.obj_dict.pop(key)
             if index not in self.obj_dict.values():
@@ -18435,32 +18113,35 @@ class UniqueObjectDict:
                 self.obj_dict = {k: (v if v < index else v - 1) for k, v in self.obj_dict.items()}
 
     def __contains__(self, key):
+        """Checks if a dictionary object with the given (x, y, z) key exists."""
         return key in self.obj_dict
 
     def __len__(self):
+        """Returns the number of dictionary objects stored."""
         return len(self.obj_dict)
 
     def __repr__(self):
         return f"UniqueObjectDict(obj_dict={self.obj_dict}, obj_list={self.obj_list})"
 
     def pop(self, key, default=None):
+        """Removes the dictionary object associated with the given (x, y, z) key."""
         if key in self.obj_dict:
             index = self.obj_dict.pop(key)
             obj = self.obj_list[index]
             if index not in self.obj_dict.values():
                 self.obj_list.pop(index)
-
+                # Updates indices in obj_dict
                 self.obj_dict = {k: (v if v < index else v - 1) for k, v in self.obj_dict.items()}
             return obj
         return default
 
     def clear(self):
+        """Clears all stored dictionary objects."""
         self.obj_dict.clear()
         self.obj_list.clear()
 
 class FoundData:
     def __init__(self, world=None, canvas=None):
-
         self.canvas = canvas
         self.world = world
         self.pages = 0
@@ -18497,7 +18178,7 @@ class FoundData:
             self.backup.add((x, y, z),
                             {'block_data': block_nbt.get('block_data'),
                              "extra_block": block_nbt.get('extra_block'),
-                             "entity_data": block_nbt.get('entity_data')})
+                             "entity_data": block_nbt.get('entity_data')})  # Updates backup with current data
 
     def paginate(self, page_size):
         self.page_size = page_size
@@ -18568,6 +18249,7 @@ def scale_bitmap(bitmap, width, height):
     return wx.Bitmap(image)
 
 def _size_map_window(window, preferred, minimum):
+    """Sets usable map-dialog client bounds without overrunning the active display."""
     display_index = wx.Display.GetFromWindow(window.GetParent() or window)
     if display_index == wx.NOT_FOUND:
         area = wx.GetClientDisplayRect()
@@ -18601,6 +18283,7 @@ class ImportImageSettings(wx.Frame):
         self.SetForegroundColour((0, 255, 0))
         self.SetBackgroundColour((0, 0, 0))
 
+        # Scrollable content keeps long paths and optional settings accessible on small screens.
         self.content = scrolled.ScrolledPanel(self, style=wx.VSCROLL)
         self.content.SetFont(self.font)
         self.content.SetForegroundColour((0, 255, 0))
@@ -18779,14 +18462,14 @@ class JavaMapColorsResolver:
             (102, 127, 51, 255), (153, 51, 51, 255), (25, 25, 25, 255),
             (250, 238, 77, 255), (92, 219, 213, 255), (74, 128, 255, 255),
             (0, 217, 58, 255), (129, 86, 49, 255),
-
+            # Terracotta map colors in Java Edition palette order.
             (112, 2, 0, 255), (209, 177, 161, 255), (159, 82, 36, 255),
             (149, 87, 108, 255), (112, 108, 138, 255), (186, 133, 36, 255),
             (103, 117, 53, 255), (160, 77, 78, 255), (57, 41, 35, 255),
             (135, 107, 98, 255), (87, 92, 92, 255), (122, 73, 88, 255),
             (76, 62, 92, 255), (76, 50, 35, 255), (76, 82, 42, 255),
             (142, 60, 46, 255), (37, 22, 16, 255),
-
+            # Nether map colors in Java Edition palette order.
             (189, 48, 49, 255), (148, 63, 97, 255), (92, 25, 29, 255),
             (22, 126, 134, 255), (58, 142, 140, 255), (86, 44, 62, 255),
             (20, 180, 133, 255), (100, 100, 100, 255), (216, 175, 147, 255),
@@ -18806,14 +18489,17 @@ class JavaMapColorsResolver:
             for shade in self.MAP_SHADE_MODIFIERS
         ])
 
+    # Helper function to convert RGB to XYZ color space using numpy
     def rgb_to_xyz_np(self, rgb):
-
+        # Normalizes the RGB values to [0, 1]
         rgb = rgb / 255.0
 
+        # Applies sRGB companding (inverse gamma correction)
         mask = rgb > 0.04045
         rgb[mask] = ((rgb[mask] + 0.055) / 1.055) ** 2.4
         rgb[~mask] = rgb[~mask] / 12.92
 
+        # Converts to XYZ using the sRGB matrix
         matrix = numpy.array([[0.4124, 0.3576, 0.1805],
                               [0.2126, 0.7152, 0.0722],
                               [0.0193, 0.1192, 0.9505]])
@@ -18821,11 +18507,13 @@ class JavaMapColorsResolver:
 
         return xyz
 
+    # Helper function to convert XYZ to Lab color space using numpy
     def xyz_to_lab_np(self, xyz):
-
+        # Reference white point (D65)
         ref_white = numpy.array([0.95047, 1.00000, 1.08883])
         xyz = xyz / ref_white
 
+        # Converts to Lab
         epsilon = 0.008856
         kappa = 903.3
 
@@ -18839,29 +18527,31 @@ class JavaMapColorsResolver:
 
         return numpy.stack([L, a, b], axis=1)
 
+    # Function to compute CIE76 color difference using numpy
     def cie76_np(self, lab1, lab2):
         return numpy.sqrt(numpy.sum((lab1 - lab2) ** 2, axis=1))
 
     def find_closest_java_color_fast(self, rr: int, gg: int, bb: int, aa: int) -> int:
-
         cr = self.map_colors_shaded[:, 0]
         cg = self.map_colors_shaded[:, 1]
         cb = self.map_colors_shaded[:, 2]
         ca = self.map_colors_shaded[:, 3]
 
+        # Calculates the weighted differences
         r_diff = (cr * 0.71 - rr * 0.71) ** 2
         g_diff = (cg * 0.86 - gg * 0.986) ** 2
         b_diff = (cb * 0.654 - bb * 0.754) ** 2
         a_diff = (ca * 0.53 - aa * 0.53) ** 2
 
+        # Calculates the score
         score = r_diff + g_diff + b_diff + a_diff
 
+        # Finds the index with the minimum score
         min_index = numpy.argmin(score)
 
         return int(min_index)
 
     def find_closest_java_color_closer(self, rr: int, gg: int, bb: int, aa: int) -> int:
-
         cr = self.map_colors_shaded[:, 0]
         cg = self.map_colors_shaded[:, 1]
         cb = self.map_colors_shaded[:, 2]
@@ -18878,17 +18568,20 @@ class JavaMapColorsResolver:
         return int(min_index)
 
     def find_closest_java_color_lab(self, rr: int, gg: int, bb: int, aa: int) -> int:
-
+        # Converts the target color to Lab
         target_rgb = numpy.array([rr, gg, bb])
         target_xyz = self.rgb_to_xyz_np(target_rgb)
         target_lab = self.xyz_to_lab_np(numpy.array([target_xyz]))
 
-        candidate_rgb = self.map_colors_shaded[:, :3]
+        # Converts all candidate colors to Lab
+        candidate_rgb = self.map_colors_shaded[:, :3]  # Excludes alpha from color comparison
         candidate_xyz = self.rgb_to_xyz_np(candidate_rgb)
         candidate_lab = self.xyz_to_lab_np(candidate_xyz)
 
+        # Calculates CIE76 color differences
         distances = self.cie76_np(candidate_lab, target_lab)
 
+        # Finds the index of the minimum distance
         min_index = numpy.argmin(distances)
 
         return int(min_index)
@@ -18937,7 +18630,7 @@ class ImageGridManager(wx.StaticBitmap):
             self.grid.RemoveImageFromGrid(self)
 
     def Copy(self):
-
+        # Creates a copy of the image
         return ImageGridManager(self.parent, self.GetBitmap(), self.img_id, self.grid)
 
 class ImageGrid(wx.Panel):
@@ -18956,41 +18649,45 @@ class ImageGrid(wx.Panel):
             self.image_positions[i] = placeholder
 
     def PlaceImageInFirstAvailableSlot(self, image):
-
+        # Checks whether the image is already placed in the grid
         if image.pos_in_grid is not None:
             return
         available_slot_found = False
         for i in range(self.rows * self.cols):
-            if isinstance(self.image_positions[i], wx.Panel):
+            if isinstance(self.image_positions[i], wx.Panel):  # Checks placeholder state
                 available_slot_found = True
                 break
 
         if not available_slot_found:
-
+            # Handles the case where the grid is full
             wx.MessageBox("The grid is full. Cannot place more images.", "Error", wx.ICON_ERROR)
             return
-
+        # Creates a copy of the image and adds it to the grid
         copied_image = image.Copy()
         copied_image.Hide()
         self.AddImageToGrid(copied_image)
 
     def AddImageToGrid(self, image, from_last=False):
-
+        # Gets grid cell size dynamically
         grid_width, grid_height = self.get_grid_cell_size()
 
+        # Resizes the image before adding it to the grid, preserving the img_id.
         resized_image = self.resize_image_to_fit_grid(image.GetBitmap(), grid_width, grid_height, image.img_id)
 
+        # Removes the image from any existing sizer (including the ImageSourcePanel)
         if image.GetContainingSizer() is not None:
             image.GetContainingSizer().Detach(image)
 
+        # Reparents the resized image to the grid panel.
         resized_image.Reparent(self)
 
         if from_last:
             for i in range(self.rows * self.cols - 1, -1, -1):
-                if isinstance(self.image_positions[i], wx.Panel):
-                    self.sizer.Hide(self.image_positions[i])
+                if isinstance(self.image_positions[i], wx.Panel):  # Checks placeholder state
+                    self.sizer.Hide(self.image_positions[i])  # Hides the placeholder
                     self.image_positions[i] = resized_image
 
+                    # Adds the resized image to the grid's sizer
                     self.sizer.Replace(self.sizer.GetChildren()[i].GetWindow(), resized_image)
 
                     resized_image.pos_in_grid = i
@@ -18998,10 +18695,11 @@ class ImageGrid(wx.Panel):
                     break
         else:
             for i in range(self.rows * self.cols):
-                if isinstance(self.image_positions[i], wx.Panel):
-                    self.sizer.Hide(self.image_positions[i])
+                if isinstance(self.image_positions[i], wx.Panel):  # Checks placeholder state
+                    self.sizer.Hide(self.image_positions[i])  # Hides the placeholder
                     self.image_positions[i] = resized_image
 
+                    # Adds the resized image to the grid's sizer
                     self.sizer.Replace(self.sizer.GetChildren()[i].GetWindow(), resized_image)
 
                     resized_image.pos_in_grid = i
@@ -19009,7 +18707,7 @@ class ImageGrid(wx.Panel):
                     break
 
     def get_grid_cell_size(self):
-
+        # Retrieves the grid cell size dynamically.
         grid_size = self.GetSize()
         rows, cols = self.rows, self.cols
         grid_width = grid_size.GetWidth() // cols
@@ -19018,11 +18716,12 @@ class ImageGrid(wx.Panel):
         return grid_width, grid_height
 
     def resize_image_to_fit_grid(self, bitmap, grid_width, grid_height, img_id):
-
+        # Converts the bitmap to wx.Image, resizes it, and converts it back to wx.Bitmap
         img = bitmap.ConvertToImage()
         img = img.Rescale(grid_width, grid_height, wx.IMAGE_QUALITY_HIGH)
         resized_bitmap = wx.Bitmap(img)
 
+        # Returns a new ImageGridManager with the resized bitmap, preserving the img_id
         return ImageGridManager(self.GetParent(), resized_bitmap, img_id=img_id, grid=self)
 
     def RemoveImageFromGrid(self, image):
@@ -19106,7 +18805,7 @@ class BuildMapWall(wx.Frame):
         frame_sizer = wx.BoxSizer(wx.VERTICAL)
         frame_sizer.Add(panel, 1, wx.EXPAND)
         self.SetSizer(frame_sizer)
-
+        # Keeps the grid usable without forcing an unnecessarily large window.
         _size_map_window(self, (
             min(820, max(630, 280 + self.grid_cols * 76)),
             min(620, max(450, 170 + self.grid_rows * 76)),
@@ -19129,8 +18828,8 @@ class BuildMapWall(wx.Frame):
         self.parent.custom_map_wall = (map_order_list, self.grid_rows, self.grid_cols)
 
         if None in map_order_list:
-            wx.MessageBox(f"The Grid need to be full",
-                          "Can Not Apply",
+            wx.MessageBox(f"Fill every space in the grid before applying the map wall.",
+                          "Incomplete Grid",
                           wx.OK | wx.ICON_ERROR)
             return
         self.parent.custom_map_wall_add()
@@ -19153,7 +18852,6 @@ class JavaMapData:
     }
 
     def __init__(self, parent=None, canvas=None, world=None):
-
         self.parent = parent
         self.world = world
         self.canvas = canvas
@@ -19193,26 +18891,20 @@ class JavaMapData:
         self.maps_tobe = maps_tobe_new
 
     def get_map_img(self, img_bytes):
-
         colors = self.map_data_converter.to_java_colors(bytes(img_bytes))
         bb = wx.Bitmap.FromBufferRGBA(128, 128, colors)
         img = scale_bitmap(bb, 128, 128)
         return img
 
     def apply(self, map_key_list=None):
-
         if not map_key_list:
             map_key_list = self.apply_compund_maps()
         self.java_region_data_apply()
         self.custom_map_location_entry(map_key_list)
         wx.MessageBox(
-            f'Amulet does not render Item Frames.\n'
-            f'They will be where you placed them.\n'
-            f'Also note: You can reuse this by selecting\n'
-            f'{self.custom_key_str} from the custom maps list.\n'
-            f'After clicking ok this will auto select your custom map'
-            f'Click once somewhere in the world\n'
-            f'to trigger mouse move selection.',
+            'Amulet does not display placed item frames. Check them in Minecraft.\n'
+            f'To reuse this wall, select {self.custom_key_str} from the custom maps list.\n'
+            'Click OK to select the map, then click in the world to move the selection.',
             "Operation Completed",
             wx.OK | wx.ICON_INFORMATION
         )
@@ -19231,15 +18923,15 @@ class JavaMapData:
         facing = self.parent.facing.GetSelection()
         block_offset = {
             0: (0, -1, 0),
-
+            # Facing Up
             1: (0, 1, 0),
-
+            # Facing North
             2: (0, 0, -1),
-
+            # Facing South
             3: (0, 0, 1),
-
+            # Facing West
             4: (-1, 0, 0),
-
+            # Facing East
             5: (1, 0, 0)
         }
         x, y, z = block_offset[facing]
@@ -19249,42 +18941,47 @@ class JavaMapData:
         pointing, facing = self.parent.pointing.GetSelection(), self.parent.facing.GetSelection()
 
         rotation_data = {
+            # Facing Down
+            (0, 0): (0, 6, [0, 90]),  # North or Right
+            (0, 1): (0, 5, [0, 90]),  # East or Left
+            (0, 2): (0, 4, [0, 90]),  # South or Up
+            (0, 3): (0, 7, [0, 90]),  # West or Down
 
-            (0, 0): (0, 6, [0, 90]),
-            (0, 1): (0, 5, [0, 90]),
-            (0, 2): (0, 4, [0, 90]),
-            (0, 3): (0, 7, [0, 90]),
+            # Facing Up
+            (1, 0): (1, 0, [0, -90]),  # North or Right
+            (1, 1): (1, 5, [0, -90]),  # East or Left
+            (1, 2): (1, 2, [0, -90]),  # South or Up
+            (1, 3): (1, 7, [0, -90]),  # West or Down
 
-            (1, 0): (1, 0, [0, -90]),
-            (1, 1): (1, 5, [0, -90]),
-            (1, 2): (1, 2, [0, -90]),
-            (1, 3): (1, 7, [0, -90]),
+            # Facing North
+            (2, 0): (2, 5, [180, 0]),  # North or Right
+            (2, 1): (2, 7, [180, 0]),  # East or Left
+            (2, 2): (2, 4, [180, 0]),  # South or Up
+            (2, 3): (2, 6, [180, 0]),  # West or Down
 
-            (2, 0): (2, 5, [180, 0]),
-            (2, 1): (2, 7, [180, 0]),
-            (2, 2): (2, 4, [180, 0]),
-            (2, 3): (2, 6, [180, 0]),
+            # Facing South
+            (3, 0): (3, 5, [180, 0]),  # North or Right
+            (3, 1): (3, 7, [180, 0]),  # East or Left
+            (3, 2): (3, 4, [180, 0]),  # South or Up
+            (3, 3): (3, 6, [180, 0]),  # West or Down
 
-            (3, 0): (3, 5, [180, 0]),
-            (3, 1): (3, 7, [180, 0]),
-            (3, 2): (3, 4, [180, 0]),
-            (3, 3): (3, 6, [180, 0]),
+            # Facing West
+            (4, 0): (4, 5, [0, 0]),  # North or Right
+            (4, 1): (4, 7, [90, 0]),  # East or Left
+            (4, 2): (4, 4, [90, 0]),  # South or Up
+            (4, 3): (4, 6, [90, 0]),  # West or Down
 
-            (4, 0): (4, 5, [0, 0]),
-            (4, 1): (4, 7, [90, 0]),
-            (4, 2): (4, 4, [90, 0]),
-            (4, 3): (4, 6, [90, 0]),
-
-            (5, 0): (5, 1, [270, 0]),
-            (5, 1): (5, 7, [270, 0]),
-            (5, 2): (5, 4, [270, 0]),
-            (5, 3): (5, 6, [270, 0]),
+            # Facing East
+            (5, 0): (5, 1, [270, 0]),  # North or Right
+            (5, 1): (5, 7, [270, 0]),  # East or Left
+            (5, 2): (5, 4, [270, 0]),  # South or Up
+            (5, 3): (5, 6, [270, 0]),  # West or Down
         }
 
         _facing, _item_rotation, (rx, ry) = rotation_data[(facing, pointing)]
         return ByteTag(_facing), ByteTag(_item_rotation), ListTag([FloatTag(rx), FloatTag(ry)])
 
-    def get_dim_vpath_java_dir(self, regonx, regonz, folder='region'):
+    def get_dim_vpath_java_dir(self, regonx, regonz, folder='region'):  # entities
         file = "r." + str(regonx) + "." + str(regonz) + ".mca"
         path = self.world.level_wrapper.path
         full_path = ''
@@ -19300,7 +18997,6 @@ class JavaMapData:
         return full_path
 
     def custom_map_location_entry(self, maps_keys: list[str]):
-
         idcounts_dat = os.path.join(self.maps_path, 'idcounts.dat')
         count_data = None
         if os.path.exists(idcounts_dat):
@@ -19391,11 +19087,13 @@ class JavaMapData:
         else:
             x = -(abs(x) + cord_pos[facing.py_int][0])
 
+        # Handles y-coordinate
         if y >= 0:
             y = y + cord_pos[facing.py_int][1]
         else:
             y = -(abs(y) + cord_pos[facing.py_int][1])
 
+        # Handles z-coordinate
         if z >= 0:
             z = z + cord_pos[facing.py_int][2]
         else:
@@ -19493,7 +19191,7 @@ class JavaMapData:
                 chunk_data['isLightOn'] = ByteTag(0)
             self.world.level_wrapper.put_raw_chunk_data(cx, cz, chunk_data, self.canvas.dimension)
 
-    def apply_compund_maps(self):
+    def apply_compund_maps(self):  # .dat files
         version = self.world.level_wrapper.version
         map_data = CompoundTag({'DataVersion': IntTag(version)})
         map_data['data'] = CompoundTag({
@@ -19577,9 +19275,7 @@ class JavaMapData:
             return next_map_key
 
     def del_selected_map(self, file_):
-
         def check_for_matching_cmap(name, current_map_list):
-
             for n, f in self.custom_map.items():
                 if n != name:
                     nbt = load(f)
@@ -19588,7 +19284,7 @@ class JavaMapData:
                         if m in current_map_list:
                             current_map_list.remove(m)
 
-            for rm in current_map_list:
+            for rm in current_map_list:  # Removes tiles not referenced by another custom map.
                 f = self.all_map[rm.py_str]
                 os.remove(f)
 
@@ -19604,7 +19300,7 @@ class JavaMapData:
             if len(map_in_cmap) > 0:
                 wx.MessageBox(f"This {name} is used by one or more custom maps.\n"
                               f"Remove these custom maps and try again: \n{map_in_cmap} ",
-                              "Can Not Remove",
+                              "Cannot Remove Map",
                               wx.OK | wx.ICON_ERROR)
             else:
                 f = self.all_map[name]
@@ -19693,7 +19389,6 @@ class BedrockMapData:
         self.load_all_maps()
 
     def get_map_img(self, name):
-
         colors = self.all_map[name]
         bb = wx.Bitmap.FromBufferRGBA(128, 128, colors.get('colors').py_data)
         img = scale_bitmap(bb, 128, 128)
@@ -19703,15 +19398,15 @@ class BedrockMapData:
         facing = self.parent.facing.GetSelection()
         block_offset = {
             0: (0, -1, 0),
-
+            # Facing Up
             1: (0, 1, 0),
-
+            # Facing North
             2: (0, 0, -1),
-
+            # Facing South
             3: (0, 0, 1),
-
+            # Facing West
             4: (-1, 0, 0),
-
+            # Facing East
             5: (1, 0, 0)
         }
         x, y, z = block_offset[facing]
@@ -19782,13 +19477,9 @@ class BedrockMapData:
                                                self.canvas.selection.selection_group.min_z))
         self.world.save()
         wx.MessageBox(
-            f'Amulet does not render Item Frames.\n'
-            f'They will be where you placed them.\n'
-            f'Also note: You can reuse this by selecting\n'
-            f'{c_map_key} from the custom maps list.\n'
-            f'After clicking ok this will auto select your custom map'
-            f'Click once somewhere in the world\n'
-            f'to trigger mouse move selection.',
+            'Amulet does not display placed item frames. Check them in Minecraft.\n'
+            f'To reuse this wall, select {c_map_key} from the custom maps list.\n'
+            'Click OK to select the map, then click in the world to move the selection.',
             "Operation Completed",
             wx.OK | wx.ICON_INFORMATION
         )
@@ -19804,7 +19495,8 @@ class BedrockMapData:
         self.parent._custom_map_list.GetEventHandler().ProcessEvent(self.parent._custom_event)
 
     def get_map_colors(self, key):
-
+        # A zero-filled map can be excluded by the normal list filter but
+        # still be referenced by a saved custom map.
         map_data = self.all_map.get(key)
         if map_data is None:
             try:
@@ -19833,7 +19525,6 @@ class BedrockMapData:
         pointing = self.parent.pointing.GetSelection()
         facing = self.parent.facing.GetSelection()
         cols, rows = self.cols_rows
-
         custom_pre_fix = self.get_available_custom_key
         self.custom_key_str = custom_pre_fix + ":" + self.parent.custom_map_name.GetValue()
         custom_key = self.custom_key_str.encode()
@@ -19858,7 +19549,6 @@ class BedrockMapData:
         return self.custom_key_str
 
     def get_custom_map_nbt(self, selection):
-
         return self.custom_map[selection]
 
     def put_map_data(self):
@@ -19926,7 +19616,8 @@ class BedrockMapData:
             return [entry.py_str for entry in map_list.py_data]
 
         if key.startswith('cmap_'):
-
+            # Resolves every reference before writing to avoid partial deletion
+            # of the custom map tiles when lists are malformed.
             own_map_keys = referenced_maps(self.custom_map[key])
             other_map_keys = set()
             for other_name, other_nbt in self.custom_map.items():
@@ -19948,12 +19639,11 @@ class BedrockMapData:
             wx.MessageBox(
                 f"This {key} is part of custom maps.\n"
                 f"Remove these custom maps and try again: \n{referencing_custom_maps}",
-                "Can Not Remove", wx.OK | wx.ICON_ERROR)
+                "Cannot Remove Map", wx.OK | wx.ICON_ERROR)
             return
         self.level_db.delete(key.encode('utf-8'))
 
     def delete_all_maps(self):
-
         for k, v in self.level_db.iterate(start=b'cmap',
                                           end=b'cmap' + b'\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'):
             self.level_db.delete(k)
@@ -19971,7 +19661,7 @@ class BedrockMapData:
         self.load_all_maps()
 
     def convert_images(self):
-        pass
+        pass  # Holder for Java Edition
 
     def get_cmap_list_of_map_images(self, cmap):
         nbt = self.custom_map[cmap]
@@ -19998,7 +19688,8 @@ class BedrockMapData:
 
     @property
     def get_available_map_key(self):
-
+        # Checks LevelDB, the filtered display cache, and saved custom-map
+        # references. Orphaned IDs still named by a custom map remain reserved.
         referenced_keys = set()
         for cmap_nbt in self.custom_map.values():
             entries = cmap_nbt.get('map_list')
@@ -20153,6 +19844,7 @@ class SetFrames(wx.Frame):
         self.move_grid.Add(self._north)
         self.move_grid.Add(self._south)
 
+        # Preview UI
         self.box = wx.BoxSizer(wx.VERTICAL)
         self.custom_name_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.label_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -20206,13 +19898,15 @@ class SetFrames(wx.Frame):
         self.Thaw()
 
     def build_map_wall(self, _):
-
+        # Both individual map records and tiles referenced by custom maps
+        # can be reused when composing a new map wall.
         manager = self.map_data_manager
         manager.refresh_all()
         map_names = list(manager.all_map)
 
         if self.platform == 'bedrock':
-
+            # Blank tiles may be filtered from all_map but still exist in
+            # LevelDB and be referenced by saved custom maps.
             known = set(map_names)
             for custom_nbt in manager.custom_map.values():
                 references = custom_nbt.get('map_list')
@@ -20355,11 +20049,12 @@ class SetFrames(wx.Frame):
             self.canvas.Bind(EVT_POINT_CHANGE, self._on_pointer_change_blk)
             self.canvas.Bind(EVT_INPUT_PRESS, self._input_press_handler)
             self._block_define.Bind(EVT_PROPERTIES_CHANGE, self._on_properties_change)
-
+        # Shows the window again if it was hidden
         self.pointer_shape = (1, 1, 1)
         self.window.Show()
 
     def _initialize_window(self):
+        """Initializes the window and its components."""
         translation_manager = PyMCTranslate.new_translation_manager()
         self.window = wx.Frame(self, title="Choose back block",
                                style=_float_on_parent_style())
@@ -20367,6 +20062,7 @@ class SetFrames(wx.Frame):
         self._block_define = BlockDefine(self.window, translation_manager, wx.VERTICAL,
                                          platform=self.world.level_wrapper.platform)
 
+        # Gives the property editor a little more room for long block-state names.
         best = self._block_define.GetBestSize()
         self._block_define.SetMinSize(wx.Size(
             best.width + self.window.FromDIP(24),
@@ -20383,7 +20079,8 @@ class SetFrames(wx.Frame):
                        wx.ALIGN_CENTER_HORIZONTAL | wx.LEFT | wx.RIGHT | wx.BOTTOM, gap)
 
         self._hide_version_select()
-
+        # Uses the block selector's natural size instead of an oversized
+        # DPI-scaled client size. The selector expands when resized.
         self.window.Layout()
         self.window.Fit()
         self.window.CentreOnParent()
@@ -20409,7 +20106,6 @@ class SetFrames(wx.Frame):
         self._moving = False
 
     def _unbind_events(self, event):
-
         self.canvas.Unbind(EVT_POINT_CHANGE, handler=self._on_pointer_change_blk)
         self.canvas.Unbind(EVT_INPUT_PRESS, handler=self._input_press_handler)
         self.canvas.Unbind(EVT_SELECTION_CHANGE)
@@ -20423,15 +20119,18 @@ class SetFrames(wx.Frame):
         if hasattr(self, 'old_pointer_shape'):
             self.pointer_shape = self.old_pointer_shape
 
-        self.window.Hide()
+        self.window.Hide()  # Hides the window instead of destroying it.
 
     def _on_properties_change(self, event):
+        """Handles the block properties change event."""
         self.get_block(event, self._block_define)
 
     def _on_selection_change(self, event):
+        """Handles the selection change event."""
         self.set_block(event, self._block_define)
 
     def _hide_version_select(self):
+        """Hides the VersionSelect component if it is shown."""
         for child in self._block_define.GetChildren():
             if isinstance(child, VersionSelect) and child.IsShown():
                 child.Hide()
@@ -20449,7 +20148,8 @@ class SetFrames(wx.Frame):
         self.dlg.SetBlock(data.block_name)
 
     def set_block(self, event):
-
+        # Point-change events provide the position before the selection box is
+        # updated, allowing block inspection even with an empty selection.
         x, y, z = event.point
         cx, cz = block_coords_to_chunk_coords(x, z)
         if self.world.has_chunk(cx, cz, self.canvas.dimension):
@@ -20461,7 +20161,6 @@ class SetFrames(wx.Frame):
         event.Skip()
 
     def _on_pointer_change(self, evt: PointChangeEvent):
-
         if self._is_enabled:
             x, y, z = evt.point
             a, b, c = self.pointer_shape
@@ -20471,7 +20170,6 @@ class SetFrames(wx.Frame):
         evt.Skip()
 
     def _on_input_press_block_define(self, evt: InputPressEvent, block_define=None):
-
         if evt.action_id == ACT_BOX_CLICK:
             if block_define and self.selected_block:
                 block_define.block = self.selected_block
@@ -20491,7 +20189,6 @@ class SetFrames(wx.Frame):
         self.dlg.Show()
 
     def _on_pointer_change_blk(self, evt: PointChangeEvent):
-
         if self._is_enabled:
             self.set_block(evt)
             self.canvas.renderer.fake_levels.active_transform = evt.point
@@ -20504,7 +20201,6 @@ class SetFrames(wx.Frame):
         evt.Skip()
 
     def _on_input_press(self, evt: InputPressEvent):
-
         if evt.action_id == ACT_BOX_CLICK:
 
             if self._is_enabled:
@@ -20582,6 +20278,7 @@ class SetFrames(wx.Frame):
         self._save_map_image.Show()
         self.custom_map_loaded = True
 
+        # Map record and referenced tile bytes were validated before changing the preview.
         lx, ly, lz, rx, ry, rz = custom_map_nbt.get('selectionGp').py_data
         cx, cy, cz = custom_map_nbt.get('location').py_data
         r1, r2 = custom_map_nbt.get('rotation').py_data
@@ -20656,8 +20353,8 @@ class SetFrames(wx.Frame):
         self.grid_preview.Add(img)
 
         self.grid_preview.Fit(self)
-        self._sizer.Layout()
-        self.Fit()
+        self._sizer.Layout()  # Updates layout of the parent sizer
+        self.Fit()  # Sizes the window to fit its contents.
         self.Layout()
         self.Thaw()
 
@@ -20679,7 +20376,6 @@ class SetFrames(wx.Frame):
         self.preview_ui()
 
     def preview_ui(self):
-
         self.map_data_manager.convert_images()
 
         def add_images(grid):
@@ -20706,9 +20402,9 @@ class SetFrames(wx.Frame):
 
         self.pointing.SetSelection(2)
         self.facing.SetSelection(2)
-        self._sizer.Layout()
-        self.Fit()
-        self.Layout()
+        self._sizer.Layout()  # Updates layout of the parent sizer
+        self.Fit()  # Sizes the window to fit its contents.
+        self.Layout()  # Updates the window layout.
         self.shape_of_image()
         self._selection = StaticSelectionBehaviour(self.canvas)
         self._cursor = PointerBehaviour(self.canvas)
@@ -20737,7 +20433,6 @@ class SetFrames(wx.Frame):
             self.pointer_shape = (1, (dimensions[1]), (dimensions[0]))
 
     def pointing_onclick(self, _):
-
         self.shape_of_image()
         self._is_enabled = True
         self._moving = True
@@ -20794,36 +20489,36 @@ class SetFrames(wx.Frame):
         for x, y, z in self.canvas.selection.selection_group.blocks:
             cords.append((x, y, z))
         transformation_data = {
-
-            (0, 0): (2, 0, 270, False, [0]),
-            (0, 1): (0, 2, 225, False, [0, 2]),
-            (0, 2): (2, 0, 180, True, [0]),
-            (0, 3): (0, 2, 315, True, [0, 2]),
-
-            (1, 0): (2, 0, 0, False, None),
-            (1, 1): (0, 2, 225, False, [0]),
-            (1, 2): (2, 0, 270, True, None),
-            (1, 3): (0, 2, 315, True, [0]),
-
-            (2, 0): (0, 1, 225, False, [1]),
-            (2, 1): (0, 1, 315, True, [1]),
-            (2, 2): (1, 0, 180, True, None),
-            (2, 3): (1, 0, 270, False, None),
-
-            (3, 0): (0, 1, 45, False, [1, 0]),
-            (3, 1): (0, 1, 315, True, [1, 0]),
-            (3, 2): (1, 0, 0, True, [0]),
-            (3, 3): (1, 0, 270, False, [0]),
-
-            (4, 0): (2, 1, 225, False, [1, 2]),
-            (4, 1): (2, 1, 315, True, [1, 2]),
-            (4, 2): (1, 2, 180, True, [2]),
-            (4, 3): (1, 2, 270, False, [2]),
-
-            (5, 0): (2, 1, 45, False, [1]),
-            (5, 1): (2, 1, 315, True, [1]),
-            (5, 2): (1, 2, 180, True, None),
-            (5, 3): (1, 2, 270, False, None),
+            # Facing Down
+            (0, 0): (2, 0, 270, False, [0]),  # North or Right
+            (0, 1): (0, 2, 225, False, [0, 2]),  # East or Left
+            (0, 2): (2, 0, 180, True, [0]),  # South or Up
+            (0, 3): (0, 2, 315, True, [0, 2]),  # West or Down
+            # Facing Up
+            (1, 0): (2, 0, 0, False, None),  # North or Right
+            (1, 1): (0, 2, 225, False, [0]),  # East or Left
+            (1, 2): (2, 0, 270, True, None),  # South or Up
+            (1, 3): (0, 2, 315, True, [0]),  # West or Down
+            # Facing North
+            (2, 0): (0, 1, 225, False, [1]),  # North or Right
+            (2, 1): (0, 1, 315, True, [1]),  # East or Left
+            (2, 2): (1, 0, 180, True, None),  # South or Up
+            (2, 3): (1, 0, 270, False, None),  # West or Down
+            # Facing South
+            (3, 0): (0, 1, 45, False, [1, 0]),  # North or Right
+            (3, 1): (0, 1, 315, True, [1, 0]),  # East or Left
+            (3, 2): (1, 0, 0, True, [0]),  # South or Up
+            (3, 3): (1, 0, 270, False, [0]),  # West or Down
+            # Facing West
+            (4, 0): (2, 1, 225, False, [1, 2]),  # North or Right
+            (4, 1): (2, 1, 315, True, [1, 2]),  # East or Left
+            (4, 2): (1, 2, 180, True, [2]),  # South or Up
+            (4, 3): (1, 2, 270, False, [2]),  # West or Down
+            # Facing East
+            (5, 0): (2, 1, 45, False, [1]),  # North or Right
+            (5, 1): (2, 1, 315, True, [1]),  # East or Left
+            (5, 2): (1, 2, 180, True, None),  # South or Up
+            (5, 3): (1, 2, 270, False, None),  # West or Down
         }
 
         primary_sort_axis, secondary_sort_axis, rotation, reverse, axis_reverse = (
@@ -20843,7 +20538,7 @@ class SetFrames(wx.Frame):
         return cords_sorted, rotation
 
     def _run_del_maps(self, _):
-
+        # Only explicit confirmation may initiate irreversible map deletion.
         if wx.MessageBox(
                 "Delete every map and custom map in this world?\n"
                 "This cannot be undone.",
@@ -20871,7 +20566,7 @@ class SetFrames(wx.Frame):
             self.Fit()
             self.Layout()
         finally:
-
+            # Avoids leaving the map window frozen if LevelDB raises an error.
             self.Thaw()
 
     def _move_box(self, dx=0, dy=0, dz=0):
@@ -20896,7 +20591,7 @@ class SetFrames(wx.Frame):
     def _boxEast(self, _):
         self._move_box(dx=1)
         for box in self.canvas.selection.selection_group.selection_boxes:
-            xx, yy, zz = box.max_x + 1, box.max_y, box.max_z
+            xx, yy, zz = box.max_x + 1, box.max_y, box.max_z  # Reflects the updated position.
             self.pointer_shape = [xx, yy, zz]
 
     def _boxWest(self, _):
@@ -20929,7 +20624,7 @@ class FinderReplacer(wx.Frame):
             self.find_level_data = ProcessAnvilBD(self.found_data, parent=self, world=self.world, canvas=self.canvas)
 
         self.Freeze()
-
+        # Uses a compact frame font to keep inherited controls readable at high DPI.
         self.font = wx.Font(11, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
         self.SetFont(self.font)
         self.SetForegroundColour((0, 255, 0))
@@ -20950,6 +20645,7 @@ class FinderReplacer(wx.Frame):
         self.above_grid = wx.BoxSizer(wx.HORIZONTAL)
         self.selectionOptions = wx.BoxSizer(wx.VERTICAL)
 
+        # DPI-aware margins prevent labels from touching or clipping at the edge.
         outer_pad = self.FromDIP(6)
         row_gap = self.FromDIP(4)
         self._sizer.Add(self.top, 0, wx.EXPAND | wx.TOP | wx.LEFT | wx.RIGHT, outer_pad)
@@ -21002,7 +20698,8 @@ class FinderReplacer(wx.Frame):
         self.gsizer_but_and_chk.Add(self.set_max_found_input, 0, wx.LEFT, 0)
 
         self.top_layer_two.Add(self.gsizer_but_and_chk, 0, wx.TOP, 0)
-
+        # BoxSizers keep label rows compact at high DPI. GridSizer would give
+        # every row the height of the multiline editors.
         label_gap = self.FromDIP(3)
         editor_gap = self.FromDIP(5)
         self.SearchFGrid = wx.BoxSizer(wx.VERTICAL)
@@ -21089,48 +20786,67 @@ class FinderReplacer(wx.Frame):
     def set_version_block(self):
         for k, v in self.find_level_data.level_db.iterate(start=b'\x00',
                                                           end=b'\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff'):
-            if k[-2] == 47:
-                d = v.find(b'version')
-                version = struct.unpack('<i', v[d + 7:d + 7 + 4])[0]
-                self.find_level_data.block_version = IntTag(version)
+            if len(k) not in (10, 14) or k[-2] != 47:
+                continue
+            # The version is an integer tag. A plain text match could be part of a block name.
+            marker = bytes([3, 7, 0]) + b'version'
+            start = v.find(marker)
+            if start >= 0 and start + len(marker) + 4 <= len(v):
+                self.find_level_data.block_version = IntTag(struct.unpack_from('<i', v, start + len(marker))[0])
                 break
 
+    def _fast_pair(self, find, replace, label):
+        """Checks both fields before Fast Apply clears the editor cache or changes world data."""
+        fields = [control.GetValue().strip() for control in (find, replace)]
+        if all(value in ('', '{}') for value in fields):
+            return None, None, None
+        if any(value in ('', '{}') for value in fields):
+            raise ValueError(f"Fill in both Find and Replace for {label}.")
+        name_key = 'name' if self.platform == 'bedrock' else 'Name'
+        state_key = 'states' if self.platform == 'bedrock' else 'Properties'
+        pair = []
+        for value in fields:
+            block = from_snbt(value)
+            if (not isinstance(block, CompoundTag) or not isinstance(block.get(name_key), StringTag)
+                    or not block[name_key].py_str.strip()):
+                raise ValueError(f"Enter a block with a valid {name_key} for {label}.")
+            states = block.get(state_key, CompoundTag())
+            wildcard = not pair and isinstance(states, StringTag) and states.py_str == '*'
+            if not isinstance(states, CompoundTag) and not wildcard:
+                raise ValueError(f"Check the block properties for {label}. Only Find can use *.")
+            if self.platform == 'bedrock' and set(block) - {'name', 'states', 'version'}:
+                raise ValueError(f"Use name and states for {label}.")
+            pair.append(block)
+        name = pair[0][name_key].py_str
+        return pair[0], pair[1], name.encode() if self.platform == 'bedrock' else name
+
     def fast_apply(self, _):
+        """Checks the requested replacements and refreshes the editor after applying them."""
         mode = self.lst_mode.GetSelection()
-        if mode < 1:
-            wx.MessageBox(f'Only Works on Selection To Chunks \n'
-                          f'Or Every Chunk Modes', "Unsupported Mode", wx.OK | wx.ICON_INFORMATION)
-        else:
-            old, new, mode, name, ex_old, ex_new, ex_name = None, None, mode, None, None, None, None
-
-            old_snbt, new_snbt = self.textF.GetValue(), self.textR.GetValue()
-            old_snbt_e, new_snbt_e = self.textF_Extra.GetValue(), self.textR_Extra.GetValue()
-            self.test_nbt(old_snbt)
-            self.test_nbt(new_snbt)
-            if len(old_snbt) > 2 and len(new_snbt) > 2:
-                old, new = from_snbt(old_snbt), from_snbt(new_snbt)
-                if self.platform == 'bedrock':
-                    name = old.get('name').py_str.encode()
-                else:
-                    name = old.get('Name').py_str
-
-            self.test_nbt(old_snbt_e)
-            self.test_nbt(new_snbt_e)
-            if len(old_snbt_e) > 2 and len(new_snbt_e) > 2:
-                ex_old, ex_new = from_snbt(old_snbt_e), from_snbt(new_snbt_e)
-                if self.platform == 'bedrock':
-                    ex_name = ex_old.get('name').py_str.encode()
-                else:
-                    ex_name = ex_old.get('Name').py_str
-
-            self.world.purge()
-            self.find_level_data.fast_apply(old=old, new=new, mode=mode, name=name,
-                                            ex_old=ex_old, ex_new=ex_new, ex_name=ex_name)
-
-            self.canvas.renderer.render_world.chunk_manager.unload()
-            self.canvas.renderer.render_world.unload()
-            self.canvas.renderer.render_world.enable()
-            self.canvas.renderer.render_world.chunk_manager.rebuild()
+        if mode not in (1, 2):
+            wx.MessageBox("Choose Selection to Chunks or Every Chunk to use Fast Apply.",
+                          "Unsupported Mode", wx.OK | wx.ICON_INFORMATION)
+            return
+        try:
+            old, new, name = self._fast_pair(self.textF, self.textR, "the main block")
+            ex_old = ex_new = ex_name = None
+            if self.platform == 'bedrock':
+                self.find_level_data.byte_dim()
+                ex_old, ex_new, ex_name = self._fast_pair(self.textF_Extra, self.textR_Extra, "the extra block")
+            if old is None and ex_old is None:
+                raise ValueError("Enter a block to find and its replacement.")
+        except (SNBTParseError, ValueError, TypeError, OverflowError, struct.error) as error:
+            wx.MessageBox(f"Check the Find and Replace fields.\n\n{error}", "Fast Apply",
+                          wx.OK | wx.ICON_INFORMATION)
+            return
+        self.world.purge()
+        self.find_level_data.fast_apply(old=old, new=new, mode=mode, name=name,
+                                       ex_old=ex_old, ex_new=ex_new, ex_name=ex_name)
+        render_world = self.canvas.renderer.render_world
+        render_world.chunk_manager.unload()
+        render_world.unload()
+        render_world.enable()
+        render_world.chunk_manager.rebuild()
 
     def set_block(self, event, data):
         x, y, z = self.canvas.selection.selection_group.min
@@ -21141,13 +20857,11 @@ class FinderReplacer(wx.Frame):
             e_block_u = self.world.get_block(x, y, z, self.canvas.dimension).extra_blocks[0]
             pf, vb = self.platform, self.version
             e_block = self.world.translation_manager.get_version(pf, vb).block.from_universal(e_block_u)[0]
-            the_extra_snbt = f'{{\n "name":"{e_block.namespaced_name}"\n' \
-                             f'"states":{amulet_nbt.from_snbt(str(e_block.properties)).to_snbt(1)},'
-            eblock = the_extra_snbt
-            self.block_prop_extra.SetValue(eblock)
-        except:
-            the_e = f"None"
-            self.block_prop_extra.SetValue(the_e)
+            extra = CompoundTag({'name': StringTag(e_block.namespaced_name),
+                                 'states': CompoundTag(e_block.properties)})
+            self.block_prop_extra.SetValue(extra.to_snbt(1))
+        except (IndexError, KeyError, ValueError, TypeError, AttributeError):
+            self.block_prop_extra.SetValue("None")
         if self.platform == 'java':
             if len(CompoundTag(block.properties)) > 0:
                 the_snbt = f'{{\n"Name":"{block.namespaced_name}",' \
@@ -21192,6 +20906,8 @@ class FinderReplacer(wx.Frame):
         self.window.SetBackgroundColour(self.GetBackgroundColour())
         pad = self.window.FromDIP(8)
 
+        # Scrollable helper content keeps the block picker and copy controls
+        # accessible on smaller displays, with both columns in one layout.
         self.helper_scroll = wx.ScrolledWindow(self.window, style=wx.VSCROLL | wx.HSCROLL)
         self.helper_scroll.SetScrollRate(self.window.FromDIP(12), self.window.FromDIP(12))
         outer = wx.BoxSizer(wx.VERTICAL)
@@ -21301,7 +21017,6 @@ class FinderReplacer(wx.Frame):
             self.textSearch.SetValue(block_name)
 
     def copy_find_select_ra(self, _):
-
         if self.platform == "java":
             self.textF.SetValue(f'{{\n'
                                 f'"Name":"{self._block_define.block.namespaced_name}",\n"Properties":"*"\n}}')
@@ -21336,7 +21051,7 @@ class FinderReplacer(wx.Frame):
     def _boxMove(self, direction, v):
         def OnClick(event):
             sgs = []
-
+            # Defines movement operations for each direction.
             move_operations = {
                 'up': lambda xm, ym, zm, xx, yy, zz, v: (
                     (xm, ym + (1 if v == 'm' else 0), zm),
@@ -21377,10 +21092,6 @@ class FinderReplacer(wx.Frame):
 
         return OnClick
 
-    def onFocus(self, evt):
-        setdata = res[self._history.GetString(self._history.GetSelection())]
-        self._the_data.SetValue(setdata)
-
     def test_nbt(self, data):
         if data == '':
             data = "{}"
@@ -21388,12 +21099,11 @@ class FinderReplacer(wx.Frame):
             nbt = from_snbt(data)
             return nbt
         except SNBTParseError as e:
-            wx.MessageBox(f'Data Needs to be SNBT this "{data}" has {e}', "From SNBT Failed"
+            wx.MessageBox(f'Invalid SNBT in "{data}".\n{e}', "Invalid SNBT"
                           , wx.OK | wx.ICON_INFORMATION)
 
     def findReplace(self, _):
-
-        data = self.found_data.get_data()
+        data = self.found_data.get_data()  # Gets the data
         block_find = self.test_nbt(self.textF.GetValue())
         block_replace = self.test_nbt(self.textR.GetValue())
         e_block_find = self.test_nbt(self.textF_Extra.GetValue())
@@ -21438,7 +21148,6 @@ class FinderReplacer(wx.Frame):
         self.check_for_pages()
 
     def savejson(self, _):
-
         fdlg = wx.FileDialog(self, "Save Block Data", "", "",
                              f"{self.platform}_block_data: "
                              f"(*.{self.platform}_block_data)|*.{self.platform}_block_data", wx.FD_SAVE)
@@ -21460,18 +21169,18 @@ class FinderReplacer(wx.Frame):
 
             self.found_data.data, self.found_data.backup = found_data_backup
             if self.found_data.data.obj_list == self.found_data.backup.obj_list:
-                difference = ("match each other \n Direct Apply will not do anything until you make a change or "
-                              "\n maybe click Yes unless eveything is still the same.")
+                difference = "The saved blocks match the comparison data in the file."
             else:
-                difference = "DO NOT matching each other\n Direct Apply will make some changes without replacing"
+                difference = ("The saved blocks differ from the comparison data in the file.\n"
+                              "Direct Apply may change blocks even if you make no further edits.")
 
             result = wx.MessageBox(
-                f'Do you want to update the block comparison \n'
-                f'layer to match the blocks in the world? This is good for directly restoring Origanl Blocks\n'
-                f'Click "NO" to use the saved comparison layer from the file.\n\n'
-                f'The comparison layers : {difference}\n\n'
-                f'Note: If this is used in a different world than the original, you may encounter errors.',
-                f"QUESTION",
+                f'{difference}\n\n'
+                'Compare the saved blocks with the current world?\n'
+                'Choose Yes to read the blocks at those locations in this world.\n'
+                'Choose No to use the comparison data stored in the file.\n\n'
+                'Loading data from a different world may cause errors.',
+                "Block Comparison",
                 wx.YES | wx.NO | wx.ICON_ASTERISK
             )
 
@@ -21496,7 +21205,7 @@ class FinderReplacer(wx.Frame):
         search = self.textSearch.GetValue()
         mode = self.lst_mode.GetSelection()
         if search == '':
-            wx.MessageBox(f'Search cant be empty', "Search Empty"
+            wx.MessageBox(f'Enter a block to search for.', "Empty Search"
                           , wx.OK | wx.ICON_INFORMATION)
             return None, None, None, None
         if "|" in search:
@@ -21529,7 +21238,6 @@ class FinderReplacer(wx.Frame):
             pass
 
     def _start_the_search(self, _):
-
         pause_count = int(self.set_max_found_input.GetValue())
         self.find_level_data.pause_count = pause_count
         self.continue_button.Hide()
@@ -21566,8 +21274,8 @@ class FinderReplacer(wx.Frame):
                 self.Layout()
                 self.parent.Layout()
                 self.Thaw()
-                wx.MessageBox(f'Could not find "{search}" in any blocks \n'
-                              f'Maybe yry a differnt mode or selection', "No Blocks Found", wx.OK | wx.ICON_INFORMATION)
+                wx.MessageBox(f'No blocks matched "{search}".\n'
+                              f'Try a different search mode or selection.', "No Blocks Found", wx.OK | wx.ICON_INFORMATION)
 
     def continue_search(self, _):
         pause_count = int(self.set_max_found_input.GetValue())
@@ -21789,7 +21497,6 @@ class FinderReplacer(wx.Frame):
         return OnClick
 
     def check_for_pages(self):
-
         self.hide_the_row_with_cols()
         pages = self.found_data.paginate(500)
 
@@ -21933,7 +21640,6 @@ class SetPlayersData(wx.Frame):
         self.SetBackgroundColour((0, 0, 0))
 
         pad = self.FromDIP(6)
-        control_height = self.FromDIP(28)
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer)
 
@@ -22188,7 +21894,6 @@ class SetPlayersData(wx.Frame):
                 self.dim.SetSelection(dim[str(pdata.get("Dimension"))])
 
     def getsetCurrentPos(self, _):
-
         X, Y, Z = self.canvas.camera.location
         facing, looking = self.canvas.camera.rotation
         self.X.SetValue(str(X))
@@ -22209,7 +21914,7 @@ class SetPlayersData(wx.Frame):
         mode = self.gm_mode.GetString(self.gm_mode.GetSelection())
         print(mode)
         dim = {
-            0: "Over World",
+            0: "Overworld",
             1: "Nether",
             2: "The End"
         }
@@ -22240,7 +21945,7 @@ class SetPlayersData(wx.Frame):
             "f", "") +
                       "\nFacing: " + self.facing.GetValue().replace("f", "") +
                       "\nLooking: " + self.looking.GetValue().replace("f", "") +
-                      "\nNOTE: You MUST CLOSE This world Before Opening in MineCraft",
+                      "\nClose this world in Amulet before opening it in Minecraft.",
                       "INFO", wx.OK | wx.ICON_INFORMATION)
 
     def savePosDataJava(self, _):
@@ -22248,7 +21953,7 @@ class SetPlayersData(wx.Frame):
         pdata = self.getPlayersData(player)
 
         if len(player) < 1:
-            wx.MessageBox(player + "Need to make a player selection",
+            wx.MessageBox(player + "Select a player first.",
                           "INFO", wx.OK | wx.ICON_INFORMATION)
             return
 
@@ -22301,7 +22006,7 @@ class SetPlayersData(wx.Frame):
             "f", "") +
                       "\nFacing: " + self.facing.GetValue().replace("f", "") +
                       "\nLooking: " + self.looking.GetValue().replace("f", "") +
-                      "\nNOTE: You MUST CLOSE This world Before Opening in MineCraft",
+                      "\nClose this world in Amulet before opening it in Minecraft.",
                       "INFO", wx.OK | wx.ICON_INFORMATION)
 
     def set_hardcore_mode(self, _):
@@ -22316,13 +22021,12 @@ class SetPlayersData(wx.Frame):
         self.world.level_wrapper.root_tag.save()
 
     def re_enable_achievements(self, _):
-
         self.world.level_wrapper.root_tag['hasBeenLoadedInCreative'] = ByteTag(0)
         self.world.level_wrapper.root_tag['commandsEnabled'] = ByteTag(0)
         self.world.level_wrapper.root_tag['GameType'] = IntTag(0)
 
         self.world.level_wrapper.root_tag.save()
-        wx.MessageBox("Achievements are Re-enable",
+        wx.MessageBox("Updated world settings to re-enable achievements.",
                               "INFO", wx.OK | wx.ICON_INFORMATION)
 
 class HardCodedSpawns(wx.Frame):
@@ -22500,7 +22204,6 @@ class HardCodedSpawns(wx.Frame):
         self.Thaw()
 
     def _on_input_press(self, evt: InputPressEvent):
-
         if evt.action_id == ACT_BOX_CLICK:
             if self._is_enabled == True:
                 self._moving = not self._moving
@@ -22525,7 +22228,6 @@ class HardCodedSpawns(wx.Frame):
         self._selection.enable()
 
     def enable(self):
-
         self._selection = BlockSelectionBehaviour(self.canvas)
         self._selection.enable()
 
@@ -22586,7 +22288,7 @@ class HardCodedSpawns(wx.Frame):
             try:
                 v = self.level_db.get(k)
                 num_of = int.from_bytes(v[:4], 'little', signed=True)
-                if len(k) > 9:
+                if len(k) > 9:  # Only Nether and Overworld Contain Hard Spawns
                     for gc, c in enumerate(range(4, 1 + (num_of * 6) * 4, 4)):
                         g = int(gc / 6)
                         self.cord_dic[f"{self.type_dic[v[-1]]} Nether:{x, z}"].append(
@@ -22686,7 +22388,7 @@ class HardCodedSpawns(wx.Frame):
                     box.min_z.to_bytes(4, 'little', signed=True), \
                     (box.max_x - 1).to_bytes(4, 'little', signed=True), \
                     box.max_y.to_bytes(4, 'little', signed=True), \
-                    (box.max_z - 1).to_bytes(4, 'little', signed=True)
+                    (box.max_z - 1).to_bytes(4, 'little', signed=True)  # Converts to the raw format.
                 xc, zc = chunk
                 xcb, zcb = xc.to_bytes(4, 'little', signed=True), zc.to_bytes(4, 'little', signed=True)
                 added.append((self.drop.GetStringSelection(), xc, zc))
@@ -22696,10 +22398,10 @@ class HardCodedSpawns(wx.Frame):
                     set_it[xcb + zcb + self.get_dim_value_bytes()].append((x + y + z + xx + yy + zz))
 
         t = list(self.type_dic.keys())[list(self.type_dic.values()).index(self.drop.GetStringSelection())]
-        for x in set_it.values():
+        for x in set_it.values():  # Sets the selected type
             x.append(t.to_bytes(1, 'little', signed=True))
 
-        for kb, vb in set_it.items():
+        for kb, vb in set_it.items():  # join and append
             lenth = (len(vb) - 1).to_bytes(4, 'little', signed=True)
             data = lenth + b''.join(vb)
             key = kb + b'\x39'
@@ -22744,7 +22446,7 @@ class HardCodedSpawns(wx.Frame):
             if k[-1] == 57 and (len(k) == 9 or len(k) == 13):
                 num_of = int.from_bytes(v[:4], 'little', signed=True)
                 xc, zc = int.from_bytes(k[:4], 'little', signed=True), int.from_bytes(k[4:8], 'little', signed=True)
-                if len(k) > 9:
+                if len(k) > 9:  # Only Nether and Overworld Contain Hard Spawns
                     for gc, c in enumerate(range(4, 1 + (num_of * 6) * 4, 4)):
                         g = int(gc / 6)
                         self.cord_dic[f"{self.type_dic[v[-1]]} Nether:{xc, zc}"].append(
@@ -22788,7 +22490,6 @@ class HardCodedSpawns(wx.Frame):
         return OnClick
 
     def _boxNorth(self, v):
-
         def OnClick(event):
             sgs = []
             for box in self.canvas.selection.selection_group.selection_boxes:
@@ -22865,12 +22566,12 @@ class BufferWorldTool(wx.Frame):
             ),
         )
         self.label_main.Wrap(self.FromDIP(430))
-        self.label = wx.StaticText(self, label="Chunk range from source (multiplied by 4):")
+        self.label = wx.StaticText(self, label="Chunk range from source (twice this number per side):")
         self.source_info = wx.StaticText(
             self,
             label=(
-                "Source World stores the selected source path in main_dir.txt. "
-                "No world data is copied until you choose a pull action."
+                "Change / Add Source World saves the source path in main_dir.txt. "
+                "In Bedrock Edition, you can also choose to copy the local player."
             ),
         )
         self.source_info.Wrap(self.FromDIP(430))
@@ -22948,37 +22649,49 @@ class BufferWorldTool(wx.Frame):
         wx.MessageBox(message, caption, wx.OK | wx.ICON_INFORMATION)
 
     def con_boc(self, caption="", message=""):
-        r = wx.MessageDialog(
-            self, message,
-            caption,
-            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION
-        ).ShowModal()
-        if r != wx.ID_YES:
-            return True
-        else:
-            return False
+        """Only an explicit Yes authorizes the requested transfer."""
+        dialog = wx.MessageDialog(self, message, caption, wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION)
+        try:
+            return dialog.ShowModal() == wx.ID_YES
+        finally:
+            dialog.Destroy()
+
+    def _same_world(self, path):
+        """Recognizes the open world even if the selected path uses a different spelling."""
+        return Path(path).resolve() == Path(self.world.level_wrapper.path).resolve()
+
+    def _copy_java_folder(self, source, destination, folder):
+        """Merges the requested folder and keeps unrelated files in the destination."""
+        source = Path(source)
+        destination = Path(destination)
+        if folder == "playerdata":
+            # Some older buffer folders use a different name for player data.
+            legacy = "PlayersData"
+            if not (source / folder).is_dir() and (source / legacy).is_dir():
+                folder = legacy
+        shutil.copytree(source / folder, destination / folder, dirs_exist_ok=True)
 
     def make_world(self, _):
         if self.world.level_wrapper.platform == "bedrock":
-            pathlocal = os.getenv('LOCALAPPDATA')
+            pathlocal = os.getenv('LOCALAPPDATA', '')
             mc_path = ''.join([pathlocal,
                                r'/Packages/Microsoft.MinecraftUWP_8wekyb3d8bbwe/LocalState/games/com.mojang/minecraftWorlds/'])
-            with wx.DirDialog(None, "Select The World folder For the would you want to buffer", mc_path,
+            with wx.DirDialog(None, "Select the source world folder", mc_path,
                               wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as fileDialog:
                 if fileDialog.ShowModal() == wx.ID_CANCEL:
                     return
                 else:
                     pathname = fileDialog.GetPath()
-            if self.world.level_wrapper.path == pathname:
-                self.Onmsgbox("Can Not Use Buffer as Source!", "This Would break!")
+            if self._same_world(pathname):
+                self.Onmsgbox("Source World", "Choose a different world from the one open in Amulet.")
                 return
-            the_dir = pathname.split("\\")
-            pathhome = ''.join([x + '/' for x in the_dir[:-1]])
-            world_buffer_f = pathhome + "buffer" + str(the_dir[-1])
+            source_path = Path(pathname)
+            world_buffer_f = str(source_path.with_name("buffer" + source_path.name))
             os.mkdir(world_buffer_f)
             os.mkdir(world_buffer_f + "/db")
             shutil.copy(pathname + "/level.dat", world_buffer_f + "/level.dat")
-            shutil.copy(pathname + "/world_icon.jpeg", world_buffer_f + "/world_icon.jpeg")
+            if (source_path / "world_icon.jpeg").is_file():
+                shutil.copy(pathname + "/world_icon.jpeg", world_buffer_f + "/world_icon.jpeg")
             header, new_raw = b'', b''
 
             with open(world_buffer_f + "/levelname.txt", "w") as data:
@@ -22998,33 +22711,36 @@ class BufferWorldTool(wx.Frame):
             with open(world_buffer_f + "/level.dat", "wb") as data:
                 data.write(header + new_raw)
 
-            self.raw_level = LevelDB(pathname + "/db", create_if_missing=False)
-            self.new_raw_level = LevelDB(world_buffer_f + "/db", create_if_missing=True)
-
-            player_d = self.raw_level.get(b'~local_player')
-            self.new_raw_level.put(b'~local_player', player_d)
-            self.raw_level.close(compact=False)
-            self.new_raw_level.close(compact=False)
-            folder = world_buffer_f.split("/")[-1]
-            self.Onmsgbox("World is Ready to open and to pull chunks", f"Created {folder}")
-        else:
-            pathlocal = os.getenv('APPDATA')
+            source = LevelDB(pathname + "/db", create_if_missing=False)
+            try:
+                player = source.get(b'~local_player') if b'~local_player' in source else None
+            finally:
+                source.close(compact=False)
+            destination = LevelDB(world_buffer_f + "/db", create_if_missing=True)
+            try:
+                if player is not None:
+                    destination.put(b'~local_player', player)
+            finally:
+                destination.close(compact=False)
+            folder = Path(world_buffer_f).name
+            self.Onmsgbox("Buffer World Created", f"Open {folder} in Amulet to pull chunks.")
+        else:  # Java Edition
+            pathlocal = os.getenv('APPDATA', '')
             pathname = ''
             mc_path = ''.join([pathlocal,
                                r'/.minecraft/saves'])
-            with wx.DirDialog(None, "Select The World folder For the would you want to buffer", mc_path,
+            with wx.DirDialog(None, "Select the source world folder", mc_path,
                               wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as fileDialog:
                 if fileDialog.ShowModal() == wx.ID_CANCEL:
                     return
                 else:
                     pathname = fileDialog.GetPath()
-            if self.world.level_wrapper.path == pathname:
-                self.Onmsgbox("Can Not Use Buffer as Source!", "This Would break!")
+            if self._same_world(pathname):
+                self.Onmsgbox("Source World", "Choose a different world from the one open in Amulet.")
                 return
 
-            the_dir = pathname.split("\\")
-            pathhome = ''.join([x + '/' for x in the_dir[:-1]])
-            world_buffer_f = pathhome + "buffer" + str(the_dir[-1])
+            source_path = Path(pathname)
+            world_buffer_f = str(source_path.with_name("buffer" + source_path.name))
             os.mkdir(world_buffer_f)
             os.mkdir(world_buffer_f + "/region")
             os.mkdir(world_buffer_f + "/DIM-1")
@@ -23032,167 +22748,139 @@ class BufferWorldTool(wx.Frame):
 
             shutil.copy(pathname + "/level.dat", world_buffer_f + "/level.dat")
 
-            try:
+            if (source_path / "icon.png").is_file():
                 shutil.copy(pathname + "/icon.png", world_buffer_f + "/icon.png")
-            except:
-                pass
             with open(world_buffer_f + '/main_dir.txt', "w") as data:
                 data.write(pathname)
             data = load(f"{world_buffer_f}/level.dat", compressed=True, little_endian=False)
-            data["Data"]["LevelName"] = StringTag("buffer" + str(the_dir[-1]))
+            data["Data"]["LevelName"] = StringTag(Path(world_buffer_f).name)
             save = data.save_to(compressed=True, little_endian=False)
             with open(f"{world_buffer_f}/level.dat", "wb") as f:
                 f.write(save)
 
-    def close(self, _):
-        self.raw_level.close(compact=False)
-
     def operation_run(self, _):
-
         self.world_load_data()
 
+    def _source_path(self):
+        """Checks the saved path before opening a second world or copying files."""
+        current = Path(self.world.level_wrapper.path)
+        marker = current / "main_dir.txt"
+        if not marker.is_file():
+            self.Onmsgbox("Source World", "Select a source world first.")
+            return
+        path = marker.read_text().rstrip("\r\n")
+        location = Path(path)
+        bedrock = self.world.level_wrapper.platform == 'bedrock'
+        source = location.parent if bedrock else location
+        if (not path or not location.is_dir() or not (source / "level.dat").is_file()
+                or self._same_world(source) or (bedrock and location.name != 'db')
+                or (bedrock and location.resolve() == (current / 'db').resolve())
+                or (not bedrock and (source / 'db').is_dir())):
+            self.Onmsgbox("Source World", "Choose a different source world from the same Minecraft edition.")
+            return
+        return location
+
     def del_selected_chunks(self, _):
-        if exists(self.world.level_wrapper.path + '/main_dir.txt'):
+        """Deletes just the selected chunks in both worlds, using each world's own storage format."""
+        location = self._source_path()
+        if location is None:
+            return
+        source = location.parent if self.world.level_wrapper.platform == 'bedrock' else location
+        group = self.canvas.selection.selection_group
+        if not group:
+            self.Onmsgbox("No Selection", "Select the chunks to delete first.")
+            return
+        dimension = self.canvas.dimension
+        if not self.con_boc("Delete Selected Chunks",
+                            f"Delete the selected chunks in both the open world and this source?\n{source}\n"
+                            "Back up both worlds first. This cannot be undone."):
+            return
+        wrapper = load_format(str(source))
+        wrapper.open()
+        try:
+            if wrapper.platform != self.world.level_wrapper.platform or dimension not in wrapper.dimensions:
+                self.Onmsgbox("Source World", "Choose a compatible world with the same dimension.")
+                return
             self.world.save()
-            with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                self.world_location = d.read()
-                d.close()
-            self.raw_level = LevelDB(self.world_location, create_if_missing=False)
-            the_chunks = self.canvas.selection.selection_group.chunk_locations()
-            to_delete_list = []
-
-            for xx, zz in the_chunks:
-                chunkkey = struct.pack('<ii', xx, zz) + self.get_dim_value_bytes()
-                key_len = len(chunkkey)
-                contin = False
-                for k, v in self.raw_level.iterate(start=chunkkey, end=chunkkey + b'\xff\xff'):
-                    if len(k) > key_len + 1:
-                        contin = True
-                        break
-                if contin:
-                    for k, v in self.raw_level.iterate(start=chunkkey, end=chunkkey + b'\xff\xff'):
-                        if key_len <= len(k) <= key_len + 3:
-                            to_delete_list.append(k)
-
-            for d in to_delete_list:
-                self.raw_level.delete(d)
-            self.raw_level.close(compact=False)
-            self.canvas.run_operation(
-                lambda: delete_chunk(
-                    self.canvas.world,
-                    self.canvas.dimension,
-                    self.canvas.selection.selection_group,
-                    False,
-
-                ))
-
-            self.world.unload()
-            self.canvas.renderer.render_world._rebuild()
-
-            self.Onmsgbox("Chunks Deleted", f"Deleted chunks {the_chunks}")
+            for cx, cz in group.chunk_locations():
+                if wrapper.has_chunk(cx, cz, dimension):
+                    wrapper.delete_chunk(cx, cz, dimension)
+            wrapper.save()
+        finally:
+            wrapper.close()
+        self.canvas.run_operation(lambda: delete_chunk(self.world, dimension, group, False))
+        self.world.save()
+        self.world.unload()
+        self.canvas.renderer.render_world._rebuild()
+        self.Onmsgbox("Chunks Deleted", "Deleted the selected chunks from both worlds.")
 
     def operation_run_source(self, _):
-
         self.source_new()
         self.world.unload()
         self.canvas.renderer.render_world._rebuild()
 
     def get_player_data(self, _):
-        if self.world.level_wrapper.platform == 'bedrock':
-            if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                    self.world_location = d.read()
-
-                self.raw_level = LevelDB(self.world_location, create_if_missing=False)
-                player_d = self.raw_level.get(b'~local_player')
-                for k, v in self.raw_level.iterate(start=b'player_server_',
-                                                   end=b'player_server_\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'):
-                    self.level_db.put(k, v)
-
-                self.level_db.put(b'~local_player', player_d)
-                self.raw_level.close(compact=False)
-        else:
-            if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                    self.world_location = d.read()
-                buffer_world = ''.join(self.world_location + "/PlayersData")
-                os.system(f"cp -rf \"{buffer_world}\" \"{self.world.level_wrapper.path}\"")
+        self._transfer_players(False)
 
     def set_player_data(self, _):
+        self._transfer_players(True)
+
+    def _transfer_players(self, send_back):
+        """Copies available player records, including worlds without a local player."""
+        location = self._source_path()
+        if location is None:
+            return
         if self.world.level_wrapper.platform == 'bedrock':
-            if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                    self.world_location = d.read()
-                self.raw_level = LevelDB(self.world_location, create_if_missing=False)
-                player_d = self.level_db.get(b'~local_player')
-                for k, v in self.level_db.iterate(start=b'player_server_',
-                                                  end=b'player_server_\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'):
-                    self.raw_level.put(k, v)
-
-                self.raw_level.put(b'~local_player', player_d)
-                self.raw_level.close(compact=False)
+            db = LevelDB(str(location), create_if_missing=False)
+            try:
+                source, target = (self.level_db, db) if send_back else (db, self.level_db)
+                for key, value in source.iterate(start=b'player_server_', end=b'player_server_' + b'\xff'):
+                    target.put(key, value)
+                if b'~local_player' in source:
+                    target.put(b'~local_player', source.get(b'~local_player'))
+            finally:
+                db.close(compact=False)
         else:
-            if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                    self.world_location = d.read()
-
-                buffer_world = ''.join(self.world_location)
-                os.system(f"cp -rf \"{self.world.level_wrapper.path}/PlayersData\" \"{buffer_world}\"")
+            current = self.world.level_wrapper.path
+            source, target = (current, location) if send_back else (location, current)
+            self._copy_java_folder(source, target, "playerdata")
 
     def world_load_data(self):
-
-        if self.world.level_wrapper.platform == 'bedrock':
-            pathname = ''
-            pathlocal = os.getenv('LOCALAPPDATA')
-            mc_path = ''.join([pathlocal,
-                               r'/Packages/Microsoft.MinecraftUWP_8wekyb3d8bbwe/LocalState/games/com.mojang/minecraftWorlds/'])
-            with wx.DirDialog(None, "Pick A SOURCE World Directory", "",
-                              wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as fileDialog:
-                if fileDialog.ShowModal() == wx.ID_CANCEL:
-                    return
-                else:
-                    pathname = fileDialog.GetPath()
-
-            if self.world.level_wrapper.path == pathname:
-                self.Onmsgbox("Can Not Use Buffer as Source!", "This Would not work")
+        """Stores the source separately from the optional local player transfer."""
+        current = Path(self.world.level_wrapper.path)
+        with wx.DirDialog(None, "Select the source world folder", str(current.parent),
+                          wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
                 return
-            self.world_location = pathname + '/db'
-            with open(self.world.level_wrapper.path + '/main_dir.txt', "w") as fdata:
-                print(self.world_location)
-                fdata.write(self.world_location)
-
-            set_player = self.con_boc("Source World Location added ",
-                                      f"Do You want Replace local player data from this world? "
-                                      "\n After reloading world you will spawn in that location same"
-                                      "Click No To Keep this Local players data\n"
-                                      f" and to manually set location")
-            if set_player:
-                self.raw_level = LevelDB(pathname + '/db', create_if_missing=False)
-                player_d = self.raw_level.get(b'~local_player')
-                self.level_db.put(b'~local_player', player_d)
-                self.raw_level.close(compact=False)
-            self.Onmsgbox(f"This World can now pull data from {pathname}", "Updated")
-        else:
-            pathlocal = os.getenv('APPDATA')
-            pathname = ''
-            mc_path = ''.join([pathlocal,
-                               r'/.minecraft/saves'])
-            with wx.DirDialog(None, "Select The World folder For the would you want to buffer", mc_path,
-                              wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as fileDialog:
-                if fileDialog.ShowModal() == wx.ID_CANCEL:
-                    return
-                else:
-                    pathname = fileDialog.GetPath()
-            if self.world.level_wrapper.path == pathname:
-                self.Onmsgbox("Can Not Use Buffer as Source!", "This Would break!")
+            source = Path(dialog.GetPath())
+        if self._same_world(source):
+            self.Onmsgbox("Source World", "Choose a different world from the one open in Amulet.")
+            return
+        bedrock = self.world.level_wrapper.platform == 'bedrock'
+        location = source / "db" if bedrock else source
+        if (not (source / "level.dat").is_file() or not location.is_dir()
+                or (bedrock and location.resolve() == (current / "db").resolve())
+                or (not bedrock and (source / "db").is_dir())):
+            self.Onmsgbox("Source World", "Choose a different source world from the same Minecraft edition.")
+            return
+        self.world_location = str(location)
+        with open(current / "main_dir.txt", "w") as output:
+            output.write(self.world_location)
+        if bedrock and self.con_boc(
+                "Source World Selected",
+                "Replace the local player in the open world with the player from the source world?\n"
+                "This includes inventory and position. Choose No to keep the current player."):
+            try:
+                db = LevelDB(self.world_location, create_if_missing=False)
+                try:
+                    player = db.get(b'~local_player')
+                finally:
+                    db.close(compact=False)
+                self.level_db.put(b'~local_player', player)
+            except Exception as error:
+                self.Onmsgbox("Player Transfer Failed", f"The source path was saved. Check the local player.\n{error}")
                 return
-
-            the_dir = pathname.split("\\")
-            pathhome = ''.join([x + '/' for x in the_dir[:-1]])
-
-            with open(self.world.level_wrapper.path + '/main_dir.txt', "w") as data:
-                data.write(pathname)
-            self.Onmsgbox("Updated", f"This World can now pull data from {pathname}")
+        self.Onmsgbox("Source World Updated", f"Selected {source} as the source world.")
 
     def get_dim_value_bytes(self):
         if 'minecraft:the_end' in self.canvas.dimension:
@@ -23204,168 +22892,161 @@ class BufferWorldTool(wx.Frame):
         return dim
 
     def put_data_back(self, _):
-        if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-            self.world.save()
-            with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                self.world_location = d.read()
+        location = self._source_path()
+        if location is None:
+            return
+        self.world.save()
+        dimension = self.canvas.dimension
+        chunks = list(self.world.level_wrapper.all_chunk_coords(dimension))
+        if self.world.level_wrapper.platform == "java":
+            count = self._java_chunks(location, chunks, True)
+        else:
+            db = LevelDB(str(location), create_if_missing=False)
+            try:
+                count = 0
+                for cx, cz in chunks:
+                    if self._chunk_records(db, cx, cz):
+                        records = self._chunk_records(self.level_db, cx, cz)
+                        if records:
+                            db.putBatch(records)
+                            count += 1
+            finally:
+                db.close(compact=False)
+        self.Onmsgbox("Chunks Saved to Source", f"Copied {count} chunks to {location}.")
 
-            if self.world.level_wrapper.platform == "bedrock":
-                self.raw_level = LevelDB(self.world_location, create_if_missing=False)
-                the_chunks = [c for c in self.world.level_wrapper.all_chunk_coords(self.canvas.dimension)]
-                for xx, zz in the_chunks:
-                    chunkkey = struct.pack('<ii', xx, zz) + self.get_dim_value_bytes()
-                    key_len = len(chunkkey)
-                    contin = False
-                    for k, v in self.raw_level.iterate(start=chunkkey, end=chunkkey + b'\xff\xff'):
-                        if len(k) > key_len + 1:
-                            contin = True
-                            break
-                    if contin:
-                        for k, v in self.level_db.iterate(start=chunkkey, end=chunkkey + b'\xff\xff'):
-                            if key_len <= len(k) <= key_len + 3:
-                                self.raw_level.put(k, v)
-                self.raw_level.close(compact=False)
-                self.Onmsgbox("Chunks Saved to Source", f"Chunks Saved {the_chunks}")
-            else:
-                buffer_world = ''.join(self.world.level_wrapper.path + "/" + self.get_dim_path_name())
-                os.system(f"cp -rf \"{buffer_world}\" \"{self.world_location}\"")
-                self.Onmsgbox("Chunks Saved to Source", f"Copied {buffer_world} to {source_world}")
+    def _chunk_records(self, db, cx, cz):
+        """Excludes longer keys belonging to another dimension at the same coordinates."""
+        prefix = struct.pack('<ii', cx, cz) + self.get_dim_value_bytes()
+        return {key: value for key, value in db.iterate(start=prefix, end=prefix + b'\xff\xff')
+                if len(prefix) < len(key) <= len(prefix) + 3}
+
+    def _java_chunks(self, location, chunks, send_back):
+        """Transfers individual terrain chunks so unrelated parts of a region stay intact."""
+        external = load_format(str(location))
+        external.open()
+        try:
+            local = self.world.level_wrapper
+            source, target = (local, external) if send_back else (external, local)
+            dimension = self.canvas.dimension
+            if external.platform != 'java' or dimension not in external.dimensions:
+                raise ValueError("The source world does not have a compatible dimension.")
+            count = 0
+            for cx, cz in chunks:
+                if not source.has_chunk(cx, cz, dimension):
+                    continue
+                if not send_back and self.keep_chunks.GetValue() and target.has_chunk(cx, cz, dimension):
+                    continue
+                target.put_raw_chunk_data(cx, cz, source.get_raw_chunk_data(cx, cz, dimension), dimension)
+                count += 1
+            if count:
+                target.save()
+            return count
+        finally:
+            external.close()
 
     def source_new(self):
-
-        if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-            chunk_range, the_chunks, the_data = [], [], []
-            with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                self.world_location = d.read()
-            if self.world.level_wrapper.platform == "java":
-                loc = self.canvas.camera.location
-                cx, cz = block_coords_to_chunk_coords(loc[0], loc[2])
-                prang = self.the_range.GetValue()
-                loaction_dict = collections.defaultdict(list)
-                for x in range(-prang, prang):
-                    for z in range(-prang, prang):
-                        chunk_range.append((cx + x, cz + z))
-                total = len(chunk_range)
-                copy_set = set()
-                chunk_set = set()
-                for xx, zz in chunk_range:
-                    rx, rz = world_utils.chunk_coords_to_region_coords(xx, zz)
-                    loaction_dict[(rx, rz)].append((xx, zz))
-                for rx, rz in loaction_dict.keys():
-                    source_world = self.get_nbt_reg_file(rx, rz, self.world_location)
-                    if exists(source_world):
-                        buffer_world = self.get_nbt_reg_file(rx, rz, self.world.level_wrapper.path)
-                        source_chunks = AnvilRegion(source_world)
-                        for xx, zz in source_chunks.all_chunk_coords():
-                            chunk_set.add((xx, zz))
-                            copy_set.add((source_world, buffer_world))
-                for xx, zz in chunk_set:
-                    self.world.create_chunk(xx, zz, self.canvas.dimension).changed = True
-                self.world.purge()
-                for s, d in copy_set:
-                    shutil.copy(s, d)
-
-            else:
-                self.raw_level = LevelDB(self.world_location, create_if_missing=False)
-                chunk_range, the_chunks, the_data = [], [], []
-                loc = self.canvas.camera.location
-                cx, cz = block_coords_to_chunk_coords(loc[0], loc[2])
-                prang = self.the_range.GetValue()
-                for x in range(-prang, prang):
-                    for z in range(-prang, prang):
-                        chunk_range.append((cx + x, cz + z))
-                for xx, zz in chunk_range:
-                    chunkkey = struct.pack('<ii', xx, zz) + self.get_dim_value_bytes()
-                    key_len = len(chunkkey)
-                    contin = False
-                    for k, v in self.raw_level.iterate(start=chunkkey, end=chunkkey + b'\xff\xff'):
-                        if len(k) > key_len + 1:
-                            contin = True
-                            break
-                    if contin:
-                        for k, v in self.raw_level.iterate(start=chunkkey, end=chunkkey + b'\xff\xff'):
-                            if key_len <= len(k) <= key_len + 3:
-                                if self.keep_chunks.GetValue():
-                                    if not self.world.has_chunk(xx, zz, self.canvas.dimension):
-                                        the_chunks.append((xx, zz))
-                                        the_data.append((k, v))
-                                else:
-                                    the_chunks.append((xx, zz))
-                                    the_data.append((k, v))
-                for xx, zz in the_chunks:
-                    self.world.create_chunk(xx, zz, self.canvas.dimension).changed = True
-                self.world.save()
-                for k, v in the_data:
-                    self.level_db.put(k, v)
-                self.raw_level.close(compact=False)
+        """Pulls only the chosen range, keeping previously loaded chunks when requested."""
+        location = self._source_path()
+        if location is None:
+            return
+        x, _, z = self.canvas.camera.location
+        cx, cz = block_coords_to_chunk_coords(x, z)
+        radius = self.the_range.GetValue()
+        chunks = [(cx + dx, cz + dz) for dx in range(-radius, radius) for dz in range(-radius, radius)]
+        overwrite = not self.keep_chunks.GetValue() and any(
+            self.world.has_chunk(xx, zz, self.canvas.dimension) for xx, zz in chunks)
+        if overwrite and not self.con_boc(
+                "Overwrite Buffer Chunks",
+                "Save pending edits, clear the undo history and replace existing chunks in this range "
+                "where the source has data?"):
+            return
+        self.world.save()
+        if overwrite:
+            # Cached edits can hide the incoming chunks even after an ordinary reload.
+            self.world.purge()
+        if self.world.level_wrapper.platform == "java":
+            self._java_chunks(location, chunks, False)
+            return
+        db = LevelDB(str(location), create_if_missing=False)
+        try:
+            transfers = {}
+            for xx, zz in chunks:
+                if self.keep_chunks.GetValue() and self.world.has_chunk(xx, zz, self.canvas.dimension):
+                    continue
+                records = self._chunk_records(db, xx, zz)
+                if records:
+                    transfers[xx, zz] = records
+        finally:
+            db.close(compact=False)
+        for xx, zz in transfers:
+            if not self.world.has_chunk(xx, zz, self.canvas.dimension):
+                self.world.create_chunk(xx, zz, self.canvas.dimension).changed = True
+        self.world.save()
+        for records in transfers.values():
+            self.level_db.putBatch(records)
 
     def source_entities(self, _):
+        location = self._source_path()
+        if location is None:
+            return
         if self.world.level_wrapper.platform == 'bedrock':
-            if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                    self.world_location = d.read()
-                    d.close()
-                self.raw_level = LevelDB(self.world_location, create_if_missing=False)
-                actorprefixs = iter(self.raw_level.iterate(start=b'actorprefix',
-                                                           end=b'actorprefix\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'))
-                digps = iter(self.raw_level.iterate(start=b'digp',
-                                                    end=b'digp\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'))
-                for k, v in actorprefixs:
-                    self.level_db.put(k, v)
-                for k, v in digps:
-                    self.level_db.put(k, v)
-                self.raw_level.close(compact=False)
-                self.Onmsgbox("Entities Added", f"All Entities from source world are now in this world.")
+            db = LevelDB(str(location), create_if_missing=False)
+            try:
+                for start, end in self._entity_ranges():
+                    for key, value in db.iterate(start=start, end=end):
+                        self.level_db.put(key, value)
+            finally:
+                db.close(compact=False)
         else:
-            if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                    self.world_location = d.read()
+            self._copy_java_folder(location, self.world.level_wrapper.path, "entities")
+        self.Onmsgbox("Entities Added", "Copied entities from the source world.")
 
-                buffer_world = ''.join(self.world_location + "/entities")
-                os.system(f"cp -rf \"{buffer_world}\" \"{self.world.level_wrapper.path}\" ")
-                self.Onmsgbox("Entities Added", f"All Entities from source world are now in this world.")
+    @staticmethod
+    def _entity_ranges():
+        """Includes every key with the actor or index prefix, even an all-ones suffix."""
+        return tuple((prefix, prefix + b'\xff' * (size + 1))
+                     for prefix, size in ((b'actorprefix', 8), (b'digp', 12)))
 
     def put_entities_back(self, _):
-        if self.world.level_wrapper.platform == 'bedrock':
-            if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                confirm = self.con_boc("PLEASE NOTE:",
-                                       "This Removes all entities and then copies them Back from this copy\n"
-                                       "If you have Not pulled in entities all entities will be removed\n"
-                                       "are you sure you want to continue?")
-                if confirm:
-                    with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                        self.world_location = d.read()
-                    to_remove = []
-                    self.raw_level = LevelDB(self.raw_level, create_if_missing=False)
-                    actorprefixs_b = iter(self.raw_level.iterate(start=b'actorprefix',
-                                                                 end=b'actorprefix\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'))
-                    digps_b = iter(self.raw_level.iterate(start=b'digp',
-                                                          end=b'digp\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'))
-                    for k, v in actorprefixs_b:
-                        to_remove.append(k)
-                    for k, v in digps_b:
-                        to_remove.append(k)
-                    for dk in to_remove:
-                        self.raw_level.delete(dk)
+        """Returns entities to the configured source after confirming the destination."""
+        target = self._source_path()
+        if target is None:
+            return
+        if self.world.level_wrapper.platform != 'bedrock':
+            self._copy_java_folder(self.world.level_wrapper.path, target, "entities")
+            self.Onmsgbox("Entities Copied", "Copied entity files back to the source world.")
+            return
+        location = str(target)
+        if not self.con_boc(
+                "Replace Source Entities",
+                f"Replace all entity records in this source database?\n{target}\n\n"
+                "Only entities in the buffer will remain. An empty buffer removes all source entities.\n"
+                "Back up the source world first. This cannot be undone."):
+            return
+        try:
+            # A previous operation may have closed its handle or used a different world.
+            db = LevelDB(location, create_if_missing=False)
+            try:
+                self._replace_source_entities(db)
+            finally:
+                db.close(compact=False)
+        except Exception as error:
+            self.Onmsgbox("Entity Transfer Failed",
+                          f"The transfer did not finish. Check the source before continuing.\n{error}")
+            return
+        self.Onmsgbox("Entities Copied", "Copied entities back to the source world.")
 
-                    actorprefixs = iter(self.level_db.iterate(start=b'actorprefix',
-                                                              end=b'actorprefix\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'))
-                    digps = iter(self.level_db.iterate(start=b'digp',
-                                                       end=b'digp\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'))
-                    for k, v in actorprefixs:
-                        self.raw_level.put(k, v)
-                    for k, v in digps:
-                        self.raw_level.put(k, v)
-
-                    self.raw_level.close(compact=False)
-                    self.Onmsgbox("Done", "Entities Have been copied back to source world")
-            else:
-                if exists(self.world.level_wrapper.path + '/main_dir.txt'):
-                    with open(self.world.level_wrapper.path + '/main_dir.txt', "r") as d:
-                        self.world_location = d.read()
-                buffer_world = ''.join(self.world_location)
-                os.system(f"cp -rf {self.world.level_wrapper.path}/entities {buffer_world}")
-                self.Onmsgbox("Done", "Entities Have been copied back to source world")
+    def _replace_source_entities(self, db):
+        """Copies actor records and chunk indexes before removing superseded source keys."""
+        ranges = self._entity_ranges()
+        obsolete = {key for start, end in ranges for key, _ in db.iterate(start=start, end=end)}
+        # A read or copy failure must not trigger deletion of the remaining source records.
+        for start, end in ranges:
+            for key, data in self.level_db.iterate(start=start, end=end):
+                db.put(key, data)
+                obsolete.discard(key)
+        for key in obsolete:
+            db.delete(key)
 
     @property
     def level_db(self):
@@ -23374,40 +23055,6 @@ class BufferWorldTool(wx.Frame):
             return level_wrapper.level_db
         else:
             return level_wrapper._level_manager._db
-
-    @property
-    def big_level_db(self):
-        level_wrapper = self.big_world.level_wrapper
-        if hasattr(level_wrapper, "level_db"):
-            return level_wrapper.level_db
-        else:
-            return level_wrapper._level_manager._db
-
-    def get_root(self):
-        return self.world.level_wrapper.path
-
-    def get_dim_path_name(self):
-        if 'minecraft:the_end' in self.canvas.dimension:
-            dim = 'DIM1'
-        elif 'minecraft:the_nether' in self.canvas.dimension:
-            dim = 'DIM-1'
-        elif 'minecraft:overworld' in self.canvas.dimension:
-            dim = ''
-
-        full_path = os.path.join(dim, "region")
-        return full_path
-
-    def get_nbt_reg_file(self, regonx, regonz, path):
-        file = "r." + str(regonx) + "." + str(regonz) + ".mca"
-        if 'minecraft:the_end' in self.canvas.dimension:
-            dim = 'DIM1'
-        elif 'minecraft:the_nether' in self.canvas.dimension:
-            dim = 'DIM-1'
-        elif 'minecraft:overworld' in self.canvas.dimension:
-            dim = ''
-        version = "region"
-        full_path = os.path.join(path, dim, version, file)
-        return full_path
 
 class PositionSelection(wx.Frame):
     def __init__(self, parent, canvas, world, *args, **kw):
@@ -23468,7 +23115,6 @@ class PositionSelection(wx.Frame):
         self._arrange_buttons()
 
     def _create_main_buttons(self):
-
         diag_button_size = self.FromDIP(wx.Size(120, 34))
         self._southeast = self._create_button("South East", diag_button_size, self._boxDiag('se'))
         self._northeast = self._create_button("North East", diag_button_size, self._boxDiag('ne'))
@@ -23591,7 +23237,6 @@ class PositionSelection(wx.Frame):
 
     def _move_box(self, mode, dx=0, dy=0, dz=0):
         def OnClick(event):
-
             sgs = []
 
             for box in self.canvas.selection.selection_group.selection_boxes:
@@ -23857,7 +23502,6 @@ class SelectionOrganizer(wx.Frame):
 
     def save_data(self, _):
         pathto = ""
-        fname = ""
         fdlg = wx.FileDialog(self, "Export locations", "", "",
                              f"txt (*.txt)|*.*", wx.FD_SAVE)
         if fdlg.ShowModal() == wx.ID_OK:
@@ -23930,18 +23574,18 @@ class SelectionOrganizer(wx.Frame):
         sizer_P = wx.BoxSizer(wx.VERTICAL)
         self.frame.SetSizer(sizer_P)
         self.textGrid = wx.TextCtrl(self.frame, style=wx.TE_MULTILINE | wx.TE_BESTWRAP, size=self.FromDIP(wx.Size(400, 750)))
-        self.textGrid.SetValue("This is the list of Chunk That will be saved:\n" + str(selected_chunks))
+        self.textGrid.SetValue("Chunks to keep in this dimension:\n" + str(selected_chunks))
         self.textGrid.SetFont(self.font)
         self.textGrid.SetForegroundColour((0, 255, 0))
         self.textGrid.SetBackgroundColour((0, 0, 0))
         sizer_P.Add(self.textGrid, 1, wx.EXPAND)
 
         self.frame.Show(True)
-        result = wx.MessageBox(" Delete All other Chunks? ", "Question", style=wx.YES_NO | wx.CENTRE,
+        result = wx.MessageBox("Delete every other chunk in this dimension?", "Question", style=wx.YES_NO | wx.CENTRE,
                                parent=self.frame, )
         if result == 2:
             all_chunks = self.world.all_chunk_coords(self.canvas.dimension)
-            self.textGrid.AppendText("These Chunks were deleted:")
+            self.textGrid.AppendText("\nDeleted chunks:")
             for chunk in all_chunks:
                 if chunk not in selected_chunks:
                     self.textGrid.AppendText(str(chunk))
@@ -23950,8 +23594,8 @@ class SelectionOrganizer(wx.Frame):
             self.world.purge()
             self.canvas.renderer.render_world.unload()
             self.canvas.renderer.render_world.enable()
-            result = wx.MessageBox("All these chunks were deleted. Close the chunk information window?",
-                                   "Information, Question", style=wx.YES_NO | wx.CENTRE,
+            result = wx.MessageBox("The listed chunks were deleted. Close this window?",
+                                   "Chunk Deletion Complete", style=wx.YES_NO | wx.CENTRE,
                                    parent=self.Parent)
             if result == 2:
                 self.frame.Hide()
@@ -24013,12 +23657,15 @@ class BlendingWindow(wx.Frame):
         self.world = world
         self.canvas = canvas
 
+        # Uses separate fonts so explanatory text stays readable without forcing an oversized window.
         self.heading_font = wx.Font(14, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD)
         self.body_font = wx.Font(11, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
         self.control_font = wx.Font(12, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
 
+        # Creates the UI elements
         self.create_ui()
 
+        # Binds events
         self._run_button.Bind(wx.EVT_BUTTON, self._refresh_chunk)
         self.seed.Bind(wx.EVT_BUTTON, self.set_seed)
 
@@ -24063,6 +23710,7 @@ class BlendingWindow(wx.Frame):
         self.seed_input.SetFont(self.control_font)
         self.seed_input.SetValue(self.get_initial_seed_value())
 
+        # Layout
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer)
         side_sizer = wx.BoxSizer(wx.VERTICAL)
@@ -24082,17 +23730,16 @@ class BlendingWindow(wx.Frame):
 
     def get_info_text(self):
         return ("How It Works:\n"
-                "The Overworld:\n "
-                "Requires at least one chunk border of deleted chunks. Blending happens when existing terrain blends in with seed "
-                "generated terrain. Water surrounds if below 62 and the cut off is 255.\n"
+                "The Overworld:\n"
+                "Leave a border of deleted chunks at least one chunk wide. New terrain blends with existing "
+                "terrain blocks along the edge. Water may appear below Y = 62. The upper limit is Y = 255.\n"
+                "A seed change is optional. If you pasted chunks or added taller terrain or structures, "
+                "use Recalculate Heightmap.\n"
                 "The Nether (Bedrock Edition):\n"
-                "Leave chunks around builds to help round off flat chunk walls. Nether biome blending is not supported in Bedrock Edition. Results are not guaranteed in Java Edition.\n"
+                "Leave chunks around builds to help round off flat chunk walls. Nether biome blending is not supported "
+                "in Bedrock Edition. Results are not guaranteed in Java Edition.\n"
                 "The End (Bedrock Edition):\n"
-                "Terrain blending is unavailable in this dimension.\n"
-                "Blending does not require a seed change,\n"
-                "A simple biome change, pasted in chunks, higher terrain blocks or structures (Recalculate Heightmap)\n"
-                "Terrain blocks are also required for the overworld. It will blend from them, it won't blend from non-terrain type blocks"
-                "\nManual Seed changes or algorithmic seed changes are what make old terrain not match up to existing chunks without blending.\n")
+                "Terrain blending is unavailable in this dimension.\n")
 
     def get_initial_seed_value(self):
         if self.world.level_wrapper.platform == "java":
@@ -24123,7 +23770,7 @@ class BlendingWindow(wx.Frame):
         self.world.purge()
         self.world.save()
         self.canvas.renderer.render_world._rebuild()
-        wx.MessageBox("If you had no errors it worked. \n Close World and Open in Minecraft", "IMPORTANT",
+        wx.MessageBox("Close the world in Amulet before opening it in Minecraft.\nCheck the affected terrain in Minecraft.", "IMPORTANT",
                       wx.OK | wx.ICON_INFORMATION)
 
     def start(self, _):
@@ -24140,11 +23787,10 @@ class BlendingWindow(wx.Frame):
 
             self.process_java_chunks(location_dict, count, total)
 
-        else:
+        else:  # Bedrock Edition
             self.process_bedrock_chunks(count, total)
 
     def process_java_chunks(self, location_dict, count, total):
-
         for xx, zz in self.all_chunks:
             rx, rz = chunk_coords_to_region_coords(xx, zz)
             location_dict[(rx, rz)].append((xx, zz))
@@ -24175,14 +23821,14 @@ class BlendingWindow(wx.Frame):
 
             if ('minecraft:the_end' in self.canvas.dimension):
                 wx.MessageBox(
-                    "The End: This does not have any effect. Overworld works and the Nether does not have biome blending. It only rounds the chunk walls.",
+                    "Blending is unavailable in the End. In the Nether, this tool only rounds chunk walls.",
                     "IMPORTANT", wx.OK | wx.ICON_INFORMATION)
                 return
 
             if 'minecraft:the_nether' in self.canvas.dimension:
                 count += 1
                 self.progress.progress_bar(total, count, update_interval=1, title='Blending', text='Chunks')
-                try:
+                try:  # If Nether
                     self.level_db.put(self.get_dim_chunkkey(xx, zz) + b'v', b'\x07')
                 except Exception as e:
                     print("A", e)
@@ -24239,10 +23885,10 @@ class BlendingWindow(wx.Frame):
 
         if self.over_under_blending_limits:
             wx.MessageBox(
-                "The Height has been updated. Complete some height issues were detected. If below y 62, water spawns around. 255 is the height limit for blending.",
+                "The heightmap was updated. Some terrain is outside the blending range. Water may appear below Y = 62. The upper limit is Y = 255.",
                 "IMPORTANT", wx.OK | wx.ICON_INFORMATION)
         else:
-            wx.MessageBox("The Chunks Have Been Updated. No issues detected.",
+            wx.MessageBox("Updated the chunks. No height issues were detected.",
                           "IMPORTANT", wx.OK | wx.ICON_INFORMATION)
 
     def get_dim_vpath_java_dir(self, regonx, regonz):
@@ -24318,8 +23964,8 @@ class BlendingWindow(wx.Frame):
 
 class CustomToolTip(wx.PopupWindow):
     def __init__(self, parent=None, btn=None, text=None, font_size=None, delay_ms=250):
-        super().__init__(parent)
-        self.SetBackgroundColour(wx.Colour(255, 255, 225))
+        super().__init__(parent)  # Initializes wx.PopupWindow
+        self.SetBackgroundColour(wx.Colour(255, 255, 225))  # Light yellow background
         self.parent = parent
         self.font_size = font_size
         self.text = text
@@ -24328,6 +23974,7 @@ class CustomToolTip(wx.PopupWindow):
         self._pending_button = btn
         self._create_ui()
 
+        # Binds event handlers.
         btn.Bind(wx.EVT_ENTER_WINDOW, self.on_mouse_enter)
         btn.Bind(wx.EVT_LEAVE_WINDOW, self.on_mouse_leave)
         btn.Bind(wx.EVT_KILL_FOCUS, self.on_mouse_leave)
@@ -24411,9 +24058,11 @@ class Tools(wx.Dialog):
 
         self.Bind(wx.EVT_CLOSE, self._on_close)
 
+        # Main vertical sizer
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self.sizer)
 
+        # Grid sizer with 2 columns for layout
         self._grid_gap = self.FromDIP(5)
         self._top_horz_sizer = wx.GridSizer(cols=2, hgap=self._grid_gap, vgap=self._grid_gap)
         self.sizer.Add(self._top_horz_sizer, 1, wx.EXPAND | wx.ALL, self._grid_gap)
@@ -24522,7 +24171,7 @@ class Tools(wx.Dialog):
                       font_size=14)
 
         CustomToolTip(self, self._portals_and_border_walls,
-                      text="Deletes portals, border walls or items stored in containers.",
+                      text="Offers separate choices for portal data, border walls and container items.\nEach action affects the whole world and cannot be undone.",
                       font_size=14)
 
         CustomToolTip(self, self._player_inventory,
@@ -24689,18 +24338,19 @@ class Tools(wx.Dialog):
         self.finderreplacer.Show()
 
     def protals_and_border_walls(self, _):
+        """Asks separately before each cleanup across the world, regardless of the selection."""
         portal = "portals"
         theKey = portal.encode("utf-8")
 
-        delete_portals = wx.MessageBox("You are going to deleted all Portal Data \n ",
-                                       "This can't be undone Are you Sure?", wx.YES_NO | wx.ICON_INFORMATION)
+        delete_portals = wx.MessageBox("Delete all stored portal data in this world?\nThis cannot be undone.",
+                                       "Confirm World Changes", wx.YES_NO | wx.ICON_INFORMATION)
 
         if delete_portals == 2:
             self.world.level_wrapper.level_db.delete(theKey)
             wx.MessageBox("Done",
-                          "All Portal date Should be gone", wx.OK | wx.ICON_INFORMATION)
-        delete_borders = wx.MessageBox("You are going to deleted all the border walls?",
-                                       "This can't be undone Are you Sure?", wx.YES_NO | wx.ICON_INFORMATION)
+                          "Portal Data Removed", wx.OK | wx.ICON_INFORMATION)
+        delete_borders = wx.MessageBox("Delete all border walls in this world?\nThis cannot be undone.",
+                                       "Confirm World Changes", wx.YES_NO | wx.ICON_INFORMATION)
 
         if delete_borders == 2:
 
@@ -24709,11 +24359,14 @@ class Tools(wx.Dialog):
                 if k[-1] == 0x38 and 9 <= len(k) <= 13:
                     self.world.level_wrapper.level_db.delete(k)
             wx.MessageBox("Done",
-                          "Border Walls Should all be gone", wx.OK | wx.ICON_INFORMATION)
-        delete_chest_data = wx.MessageBox("You are going to deleted all items in all chests? Note \n"
-                                    "this will avoid items in hoppers that are 41 <= 60 and the other slots have  1 \n"
-                                     "and Dispenser with one item ",
-                                       "This can't be undone Are you Sure?", wx.YES_NO | wx.ICON_INFORMATION)
+                          "Border Walls Removed", wx.OK | wx.ICON_INFORMATION)
+        delete_chest_data = wx.MessageBox(
+            "Clear items from chests and other containers throughout this world?\n"
+            "This affects areas outside the selection and cannot be undone.\n\n"
+            "A hopper is skipped if its first stored stack has 41 to 60 items\n"
+            "and each of the next four stored stacks, if present, has one item.\n"
+            "A dispenser is skipped if its first stack has one item and its ID contains 'bucket'.",
+            "Clear Container Items", wx.YES_NO | wx.ICON_INFORMATION)
 
         if delete_chest_data == 2:
             updated_nbt_data = {}
@@ -24724,8 +24377,8 @@ class Tools(wx.Dialog):
                     for x in nbt:
                         if x.get('Items'):
                             items = x.get('Items')
+                            # These exceptions use the stored item order, which may skip empty slots.
                             if x.get('id') == 'Hopper':
-
                                 if (41 <= items[0]['Count'] <= 60 and
                                         all(item['Count'] == 1 for item in items[1:5])):
                                     continue
@@ -24746,7 +24399,7 @@ class Tools(wx.Dialog):
                 self.world.level_wrapper.level_db.put(k,v)
 
             wx.MessageBox("Done",
-                          "Border Walls Should all be gone", wx.OK | wx.ICON_INFORMATION)
+                          "Container Item Cleanup Complete", wx.OK | wx.ICON_INFORMATION)
 
     def set_player_data(self, _):
         self.set_player = SetPlayersData(self.parent, self.canvas, self.world)
@@ -24781,7 +24434,6 @@ class Tools(wx.Dialog):
         self.remapvillagerstations.Show()
 
     def inventory_editor(self, _):
-
         self.inventoryeditor = InventoryEditorList(self.parent, self.canvas, self.world)
         self.inventoryeditor.Show()
 
@@ -24883,4 +24535,5 @@ class MultiTools(wx.Panel, DefaultOperationUI):
             )
 
 
-export = dict(name="Multi TOOLS", operation=MultiTools)
+# Amulet reads this module-level export dynamically to register the operation.
+export = dict(name="Multi TOOLS", operation=MultiTools)  # Originally by PremiereHell; fork maintained by ZeroTraceAPI
