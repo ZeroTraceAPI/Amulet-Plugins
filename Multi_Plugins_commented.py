@@ -173,6 +173,7 @@ def block_enty_raw_cords(x, y, z):  # Serializes empty coordinate tags for raw b
     return data[3:-1]
 
 def unpack_nbt_list(raw_nbt: bytes):
+    """Reads consecutive Minecraft records, advancing by the size of each one."""
     nbt_list = []
     while raw_nbt:
         read_context = ReadContext()
@@ -10170,7 +10171,7 @@ class IconButton(wx.Panel):
         self.button.SetName(name)
 
     def on_menu_item_selected(self, event, bedrock_id):
-        """Handles selection of an item from the menu."""
+        """Places the selected item in this slot and keeps the previous contents for Undo."""
         self.namespace = 'minecraft:'
         custom_definition = self.editor.resources.get_custom_item_definition(bedrock_id)
         if custom_definition is None and bedrock_id not in self.editor.resources.data:
@@ -14215,9 +14216,6 @@ class ShapePainter(wx.Frame):
     def wx_add_options(self) -> Tuple[int, ...]:
         return (0,)
 
-    def _cls(self):
-        print("\033c\033[3J", end='')
-
     def size_on_change(self, _):
         size = self.int_size.GetValue()
         self._updating_uniform_size = True
@@ -14707,7 +14705,7 @@ class MaterialCounter(wx.Frame):
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer)
 
-        self.test = wx.Button(self, label="Get Materials Count")
+        self.test = wx.Button(self, label="Count Materials")
         self.test.Bind(wx.EVT_BUTTON, self._run_count)
         self.text = wx.TextCtrl(
             self,
@@ -15709,11 +15707,6 @@ class BedRock(wx.Panel):
             return xc, zc, dim
         else:
             return xc, zc, 0
-
-    def check_if_duplicate(self, nbt_enty):
-        unique_id = nbt_enty.get('UniqueID')
-        if unique_id in self.all_uniqueids:
-            pass
 
     def convert_uniqueids(self, uid_or_enty_cnt, world_counter=0):
         l, h = 0, 0
@@ -17258,9 +17251,9 @@ class ProcessAnvilBD:
                 cnt += 1
                 pause_cnt = self.pause_count
                 found_blocks = len(self.found_data.get_data())
-                self.status = self.progress_bar(total, cnt, title='Searching....',
-                                                text=f'{search} found: {found_blocks}.. pause after: {pause_cnt} \n'
-                                                     f' Cancel will also pause and allow you to continue')
+                self.status = self.progress_bar(total, cnt, title='Searching...',
+                                                text=f'Matches for {search}: {found_blocks}. Pause limit: {pause_cnt}.\n'
+                                                     'Select Cancel to pause. You can resume the search later.')
                 if self.status:
                     break
                 if found_blocks > pause_cnt:
@@ -17454,8 +17447,8 @@ class ProcessAnvilBD:
                                 else:
                                     world_nbt['block_entities'].append(block_entitie)
                             else:
-                                wx.MessageBox('Block Entities require location keys x, y, z',
-                                              "Could not locate Keys",
+                                wx.MessageBox('Each block entity needs x, y and z coordinates.',
+                                              "Missing Coordinates",
                                               wx.OK | wx.ICON_INFORMATION)
 
                         if sec and 'block_states' in sec:
@@ -17607,6 +17600,11 @@ class ProcessLevelDB:
         return blocks, block_bits, extra_blocks, extra_pnt_bits
 
     def get_blocks(self, raw_sub_chunk):
+        """Reads the block numbers for a 16 x 16 x 16 section of the world.
+
+        Each number selects an entry in the section's list of block types.
+        When a layer uses just one type, every position selects entry zero.
+        """
         bpv, rawdata = struct.unpack("b", raw_sub_chunk[0:1])[0] >> 1, raw_sub_chunk[1:]
         if bpv > 0:
             bpw = 32 // bpv
@@ -17671,12 +17669,6 @@ class ProcessLevelDB:
             compact = bytes(reversed(compact))
             byte_blocks.append(header + compact_level + compact + struct.pack("<I", pal_len[ii]) + bytes_nbt[ii])
         return b''.join(byte_blocks)
-
-    def block_internal_raw_cords(self, cords):
-        x, y, z = cords
-        data = CompoundTag({'x': IntTag(x), 'y': IntTag(y), 'z': IntTag(z)}).to_nbt(compressed=False,
-                                                                                    little_endian=True)
-        return data[3:-1]
 
     def get_blocks_by_locations(self, data):
         location_dict = collections.defaultdict(list)
@@ -17828,8 +17820,8 @@ class ProcessLevelDB:
             pause_cnt = self.pause_count
             found_blocks = len(self.found_data.get_data())
             self.status = self.progress_bar(total, cnt,
-                                            text=f'{search} found: {found_blocks}, Pause after: {pause_cnt} \n'
-                                                 f'Cancel pauses the search. You can resume it later.')
+                                            text=f'Matches for {search}: {found_blocks}. Pause limit: {pause_cnt}.\n'
+                                                 'Select Cancel to pause. You can resume the search later.')
             if self.status:
                 break
             if found_blocks > pause_cnt:
@@ -18045,28 +18037,31 @@ class ProcessLevelDB:
                 raw_list = pack_nbt_list(b_enty_list)
                 self.level_db.put(be_key, raw_list)
 
-            self.progress_bar(total, cnt, title='Applying Block changes..', text='Progress...', update_interval=100)
+            self.progress_bar(total, cnt, title='Applying Block Changes', text='Progress...', update_interval=100)
         self.add_remove_version_tag(True)
         return self.found_data
 
 class UniqueObjectDict:
+    """Lets positions with identical block and entity data share one record."""
+
     def __init__(self):
-        # Initializes separate data structures
         self.obj_dict = {}  # Maps (x, y, z) keys to indices in obj_list
         self.obj_list = []  # Stores unique dictionary objects
 
     def add(self, key, obj):
-        """Adds a dictionary object with the given (x, y, z) key."""
+        """Links a position to an existing match or saves a new record for it."""
         if not isinstance(obj, dict):
             raise ValueError("Only dictionaries can be stored in UniqueObjectDict.")
 
-        try:
-            index = self.obj_list.index(obj)
-        except ValueError:
-            index = len(self.obj_list)
-            self.obj_list.append(obj)
-
-        self.obj_dict[key] = index
+        # A chest can have a named record where its neighbor has an empty group of tags.
+        # Keep these separate without changing how either is stored in the world.
+        entity_type = type(obj.get('entity_data'))
+        for index, stored in enumerate(self.obj_list):
+            if type(stored.get('entity_data')) is entity_type and stored == obj:
+                self.obj_dict[key] = index
+                return
+        self.obj_dict[key] = len(self.obj_list)
+        self.obj_list.append(obj)
 
     def update_dict_list(self, key, nbt_key, data=None):
         if data:
@@ -18117,7 +18112,7 @@ class UniqueObjectDict:
         return key in self.obj_dict
 
     def __len__(self):
-        """Returns the number of dictionary objects stored."""
+        """Counts positions, including those that share a record."""
         return len(self.obj_dict)
 
     def __repr__(self):
@@ -18186,6 +18181,7 @@ class FoundData:
         return self.pages
 
     def get_page(self, page_number):
+        """Returns one page of positions. The first page is 1, as shown in the window."""
         if page_number < 1 or page_number > self.pages:
             return None
         start = (page_number - 1) * self.page_size
@@ -20122,12 +20118,8 @@ class SetFrames(wx.Frame):
         self.window.Hide()  # Hides the window instead of destroying it.
 
     def _on_properties_change(self, event):
-        """Handles the block properties change event."""
+        """Updates the selected backing block when its properties change."""
         self.get_block(event, self._block_define)
-
-    def _on_selection_change(self, event):
-        """Handles the selection change event."""
-        self.set_block(event, self._block_define)
 
     def _hide_version_select(self):
         """Hides the VersionSelect component if it is shown."""
@@ -20684,10 +20676,10 @@ class FinderReplacer(wx.Frame):
         self._SPACE_2 = wx.StaticText(self, label=" ")
         self._SPACE = wx.StaticText(self, label=" ")
         self._fast_apply.Bind(wx.EVT_BUTTON, self.fast_apply)
-        self._set_max_found = wx.StaticText(self, label="Pause after items found:")
+        self._set_max_found = wx.StaticText(self, label="Pause after this many matches:")
         self.set_max_found_input = wx.TextCtrl(self, style=wx.TE_LEFT | wx.TE_BESTWRAP, size=self.FromDIP(wx.Size(112, 26)))
         self.set_max_found_input.SetValue("12345")
-        self._set_is_pop_out = wx.CheckBox(self, label='Pop Out table as window')
+        self._set_is_pop_out = wx.CheckBox(self, label='Show results in a separate window')
 
         self.gsizer_but_and_chk.Add(self._position_selection, 0, wx.LEFT, 5)
         self.gsizer_but_and_chk.Add(self._run_buttonF, 0, wx.LEFT, 0)
@@ -20729,7 +20721,7 @@ class FinderReplacer(wx.Frame):
 
         self.raw_apply = wx.Button(self, label="Direct Apply")
         self.raw_apply.Bind(wx.EVT_BUTTON, self.apply_raw)
-        self.open_block_window = wx.Button(self, label="Find Replace Helper")
+        self.open_block_window = wx.Button(self, label="Find and Replace Helper")
         self.open_block_window.Bind(wx.EVT_BUTTON, self.block_list)
 
         self.labelfilter = wx.StaticText(self, label="Filter selected:")
@@ -20756,7 +20748,7 @@ class FinderReplacer(wx.Frame):
         self.saveload.Add(self.saveJ, 0, wx.TOP, 0)
         self.saveload.Add(self.find_rep, 5, wx.LEFT, 10)
         self.saveload.Add(self.raw_apply, 0, wx.LEFT, 10)
-        self.continue_button = wx.Button(self, label="Continue \nSearching Chunks")
+        self.continue_button = wx.Button(self, label="Resume Search")
         self.continue_button.Bind(wx.EVT_BUTTON, self.continue_search)
         self.saveload.Add(self.continue_button, 0, wx.LEFT, 10)
         self.continue_button.Hide()
@@ -20900,7 +20892,7 @@ class FinderReplacer(wx.Frame):
         except (AttributeError, RuntimeError):
             pass
 
-        self.window = wx.Frame(self.parent, title="Find Replace Helper",
+        self.window = wx.Frame(self.parent, title="Find and Replace Helper",
                                style=_float_on_parent_style())
         self.window.SetFont(self.font)
         self.window.SetBackgroundColour(self.GetBackgroundColour())
@@ -21048,50 +21040,6 @@ class FinderReplacer(wx.Frame):
         self._update_properties()
         self.properties = block.properties
 
-    def _boxMove(self, direction, v):
-        def OnClick(event):
-            sgs = []
-            # Defines movement operations for each direction.
-            move_operations = {
-                'up': lambda xm, ym, zm, xx, yy, zz, v: (
-                    (xm, ym + (1 if v == 'm' else 0), zm),
-                    (xx, yy + (1 if v == 'm' else v), zz)
-                ),
-                'down': lambda xm, ym, zm, xx, yy, zz, v: (
-                    (xm, ym - (1 if v == 'm' else v), zm),
-                    (xx, yy - (1 if v == 'm' else 0), zz)
-                ),
-                'north': lambda xm, ym, zm, xx, yy, zz, v: (
-                    (xm, ym, zm - (1 if v == 'm' else v)),
-                    (xx, yy, zz - (1 if v == 'm' else 0))
-                ),
-                'south': lambda xm, ym, zm, xx, yy, zz, v: (
-                    (xm, ym, zm + (1 if v == 'm' else 0)),
-                    (xx, yy, zz + (1 if v == 'm' else v))
-                ),
-                'east': lambda xm, ym, zm, xx, yy, zz, v: (
-                    (xm + (1 if v == 'm' else 0), ym, zm),
-                    (xx + (1 if v == 'm' else v), yy, zz)
-                ),
-                'west': lambda xm, ym, zm, xx, yy, zz, v: (
-                    (xm - (1 if v == 'm' else v), ym, zm),
-                    (xx - (1 if v == 'm' else 0), yy, zz)
-                )
-            }
-
-            move_fn = move_operations.get(direction)
-            if move_fn:
-                for box in self.canvas.selection.selection_group.selection_boxes:
-                    xm, ym, zm = box.min_x, box.min_y, box.min_z
-                    xx, yy, zz = box.max_x, box.max_y, box.max_z
-
-                    new_min, new_max = move_fn(xm, ym, zm, xx, yy, zz, v)
-                    sgs.append(SelectionBox(new_min, new_max))
-
-                self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
     def test_nbt(self, data):
         if data == '':
             data = "{}"
@@ -21103,7 +21051,8 @@ class FinderReplacer(wx.Frame):
                           , wx.OK | wx.ICON_INFORMATION)
 
     def findReplace(self, _):
-        data = self.found_data.get_data()  # Gets the data
+        """Updates the search results. Direct Apply writes the edited results to the world."""
+        data = self.found_data.get_data()
         block_find = self.test_nbt(self.textF.GetValue())
         block_replace = self.test_nbt(self.textR.GetValue())
         e_block_find = self.test_nbt(self.textF_Extra.GetValue())
