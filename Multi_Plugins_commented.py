@@ -224,7 +224,6 @@ CONTAINERS = {
     "chest": ("Items", "Chest"),
     "barrel": ("Items", "Barrel"),
 }
-CONTAINER_TYPES = ["Shulker Box", "Dispenser", "Chest", "Barrel", "Bundle"]
 categories = {
     "Building Blocks": {
         "Planks": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12],
@@ -5754,6 +5753,23 @@ class InventoryEditor(wx.Frame):
             raise ValueError("The selected inventory has no valid item list.")
         return items
 
+    def _edit_slot(self, key, slot, expected=None):
+        """Finds the current list entry for a visible slot before opening or saving an edit.
+
+        Stored items can be out of order, and empty slots can be absent.
+        An open window must still point to the same item, even if its list position changed.
+        """
+        try:
+            items = self._slot_items(key)
+            index = _inventory_item_index(items, slot, self.keys + [key])
+        except (KeyError, IndexError, TypeError, ValueError):
+            index = None
+        if index is None or (expected is not None and items[index] is not expected):
+            wx.MessageBox("This slot has changed. Reopen the item before editing it.",
+                          "Inventory Editor", wx.OK | wx.ICON_WARNING, self)
+            return None, None
+        return items, index
+
     def _prepare_slot(self, key, slot, items):
         """Attaches a missing list only after Undo has recorded its absence."""
         if key not in self.inventory:
@@ -7563,25 +7579,20 @@ class TAGEditor(wx.Frame):
     def __init__(self, parent,title, _self, last_key, slot):
         super().__init__(parent, title=title, size=(600, 500), style=_float_on_parent_style())
         self._self = _self
-        title = _self.Parent.Parent.GetTitle()
-        # Resolves and validates the slot number.
-        key, slot = _self.Get_slot_map_key()
-        keys = _self.editor.keys + [key]
-        current_nbt = _self.editor.selected_player[keys]
-        if key != 'Armor' and key != 'Offhand':
-            for i, x in enumerate(current_nbt):
-                if x['Slot'].py_int == slot:
-                    slot = i
-
-        self.nbt_data = current_nbt[slot]
+        self.slot_key = _self.Get_slot_map_key()
+        items, index = _self.editor._edit_slot(*self.slot_key)
+        if index is None:
+            self.Destroy()
+            return
+        self.nbt_data = items[index]
         panel = wx.Panel(self)
         self.font = wx.Font(11, wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
         self.sizer = wx.BoxSizer(wx.VERTICAL)
-        snbt_text = self.nbt_data.to_snbt(4)
+        self.original_text = self.nbt_data.to_snbt(4)
 
         self.text_ctrl = wx.TextCtrl(
             panel,
-            value=snbt_text,
+            value=self.original_text,
             style=wx.TE_MULTILINE
         )
         self.text_ctrl.SetFont(self.font)
@@ -7604,31 +7615,29 @@ class TAGEditor(wx.Frame):
         self.Show()
 
     def on_save(self, event):
-        title = self._self.Parent.Parent.GetTitle()
-        data = self.text_ctrl.GetValue()
-        nbt = from_snbt(data)
-        key, slot = self._self.Get_slot_map_key()
-        keys = self._self.editor.keys + [key]
-        for i, x in enumerate(self._self.editor.selected_player[keys]):
-            i += -7 + 26
-            try:
-                print(i, x['tag']['Patterns'][0]['Pattern'].py_str)
-            except:
-                pass
-        current_nbt = self._self.editor.selected_player[keys]
-
-        if "Shulker Box" in title or "Dispenser" in title:
-            if len(current_nbt) > 0:
-                for i, x in enumerate(current_nbt):
-                    if x['Slot'].py_int == slot:
-                        slot = i
-                        break
         editor = self._self.editor
-        undo = editor._capture_inventory_undo(keys)
-        current_nbt[slot] = nbt
+        key, slot = self.slot_key
+        items, index = editor._edit_slot(key, slot, self.nbt_data)
+        if index is None:
+            return
+        if self.nbt_data.to_snbt(4) != self.original_text:
+            wx.MessageBox("This item has changed. Reopen its tag data to see the latest changes.",
+                          "Edit Tag Data", wx.OK | wx.ICON_WARNING, self)
+            return
+        try:
+            nbt = from_snbt(self.text_ctrl.GetValue())
+            if not isinstance(nbt, CompoundTag):
+                raise ValueError("An item must be a group of tags enclosed in braces.")
+        except (SNBTParseError, ValueError, TypeError, OverflowError) as error:
+            wx.MessageBox(f"Check the item text and try again.\n\n{error}",
+                          "Edit Tag Data", wx.OK | wx.ICON_WARNING, self)
+            return
+        undo = editor._capture_inventory_undo(editor.keys + [key])
+        items[index] = nbt
+        self.nbt_data = items[index]
+        self.original_text = self.nbt_data.to_snbt(4)
         editor._record_inventory_undo(undo)
-
-        self._self.editor.selected_player.save_player()
+        editor.selected_player.save_player()
         self._self.SetTagData(nbt)
         self._self.Refresh()
 
@@ -7722,6 +7731,8 @@ class BannerSelector(wx.Frame):
         super().__init__(_self, title="Banner Selector", style=_float_on_parent_style())
         self._self = _self
         self.parent = parent
+        self.slot_key = _self.Get_slot_map_key()
+        self.original_item = _self.editor._displayed_slot_item(*self.slot_key)
         self.panel = wx.Panel(self)
         self.nbt_data = None
         self.damage_color = None
@@ -7792,6 +7803,8 @@ class BannerSelector(wx.Frame):
         self.clear_button = wx.Button(self.right_panel, label="Clear Layers")
         self.undo_button = wx.Button(self.right_panel, label="Undo Last")
 
+        # The banner has no new pattern data until a color or layer is chosen.
+        self.build_button.Disable()
         self.build_button.Bind(wx.EVT_BUTTON, self.on_save)
         self.clear_button.Bind(wx.EVT_BUTTON, self.on_clear_layers)
         self.undo_button.Bind(wx.EVT_BUTTON, self.on_undo_pattern)
@@ -7983,6 +7996,7 @@ class BannerSelector(wx.Frame):
         wx_img = wx.Bitmap.FromBufferRGBA(*preview.size, preview.tobytes())
         self.preview_bitmap.SetBitmap(wx_img)
         self.nbt_output.SetValue(self.generate_bedrock_nbt())
+        self.build_button.Enable()
         self.panel.Layout()
         self.update_status_bar()
 
@@ -7998,13 +8012,10 @@ class BannerSelector(wx.Frame):
 
     def generate_bedrock_nbt(self):
         """Generates Bedrock Edition banner NBT using the selected pattern codes and colors."""
-        base_color = COLOR_NAMES[self.base_color_index].lower().replace(" ", "_")
-
         patterns = ListTag([])
         for pattern_idx, color_idx in self.layered_selection:
             if pattern_idx in PATTERN_KEY_TO_NAME:
                 pattern_code = PATTERN_KEY_TO_NAME[pattern_idx][0]
-                color_name = COLOR_NAMES[color_idx].lower().replace(" ", "_")
                 patterns.append( CompoundTag({
                     "Color": IntTag(color_idx),
                     "Pattern": StringTag(pattern_code)
@@ -8019,10 +8030,14 @@ class BannerSelector(wx.Frame):
 
     def on_save(self, event):
         _self = self._self
-        key, slot = _self.Get_slot_map_key()
-        keys = _self.editor.keys + [key,slot]
-        current_nbt = _self.editor.selected_player[keys]
-        undo = _self.editor._capture_inventory_undo(keys[:-1])
+        if self.nbt_data is None or self.original_item is None:
+            return
+        key, slot = self.slot_key
+        current_nbt = self.original_item
+        _, index = _self.editor._edit_slot(key, slot, current_nbt)
+        if index is None:
+            return
+        undo = _self.editor._capture_inventory_undo(_self.editor.keys + [key])
         if not current_nbt.get('tag', None):
             current_nbt['tag'] = CompoundTag({})
         if 'shield' in current_nbt['Name'].py_str:
@@ -8079,24 +8094,16 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
         main_sizer = wx.BoxSizer(wx.VERTICAL)
 
         self._self = _self
-        # Resolves and validates the slot number.
-        key, slot = _self.Get_slot_map_key()
-        keys = _self.editor.keys + [key]
-
-        current_nbt = _self.editor.selected_player[keys]
-        if key != 'Armor' and key != 'Offhand':
-            for i, x in enumerate(current_nbt):
-                if x['Slot'].py_int == slot:
-                    slot = i
-        self.nbt_data = current_nbt[slot]
+        self.slot_key = _self.Get_slot_map_key()
+        items, index = _self.editor._edit_slot(*self.slot_key)
+        if index is None:
+            self.Destroy()
+            return
+        self.nbt_data = items[index]
         display = self.nbt_data.get('tag', {}).get('display', {})
         lore = display.get('Lore')
         name = display.get('Name')
 
-        if lore:
-            self.lore = lore.py_data
-        if name:
-            self.name = name.py_str
         # Item Name
         main_sizer.Add(wx.StaticText(panel, label="Item Name:"), 0, wx.ALL, 5)
         self.name_input = rt.RichTextCtrl(panel, style=wx.VSCROLL | wx.HSCROLL | wx.TE_MULTILINE | wx.NO_BORDER,
@@ -8138,7 +8145,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
         self.preview = wx.StaticText(panel, label="", style=wx.ALIGN_LEFT)
         main_sizer.Add(self.preview, 0, wx.ALL, 5)
 
-        # Generates the name and lore JSON.
+        # Saves the edited fields in the item display tag.
         gen_btn = wx.Button(panel, label="Save Name and Lore")
         gen_btn.Bind(wx.EVT_BUTTON, self.on_generate)
         main_sizer.Add(gen_btn, 0, wx.CENTER | wx.ALL, 5)
@@ -8149,11 +8156,15 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
         self.SetSizer(frame_sizer)
         self.SetMinSize(self.FromDIP(wx.Size(510, 350)))
         if name:
-            self.load_formatted_text(self.name_input, self.name)
+            self.load_formatted_text(self.name_input, name.py_str)
         if lore:
-            for line in self.lore:
+            for line in lore:
                 self.load_formatted_text(self.lore_input, line.py_str)
                 self.lore_input.WriteText("\n")
+        # Compare what the controls display, since the desktop theme can supply its own text color.
+        # Saving just the name should leave every original lore line and formatting code intact.
+        self.initial_name = self.process_richtext(self.name_input, single_line=True)
+        self.initial_lore = self.process_richtext(self.lore_input)
 
         panel.SetupScrolling(scroll_x=False, scroll_y=True, rate_y=10)
         content_height = main_sizer.CalcMin().height + self.FromDIP(12)
@@ -8163,7 +8174,7 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
         self.Show()
 
     def load_formatted_text(self, ctrl, formatted_text):
-        ctrl.Clear()
+        # Each call appends one line so earlier lore stays visible.
         current_style = rt.RichTextAttr()
 
         i = 0
@@ -8216,27 +8227,27 @@ class BedrockNameTagAndLoreEditor(wx.Frame):
         name_text = self.process_richtext(self.name_input, single_line=True) or ""
         lore_lines = self.process_richtext(self.lore_input, single_line=False) or []
 
-        if isinstance(lore_lines, str):
-            lore_lines = [lore_lines] if lore_lines else []
-
-        data = CompoundTag({"display": CompoundTag ({
-                "Name": StringTag(name_text),
-                "Lore": ListTag([StringTag(x) for x in lore_lines])
-            })})
-
         preview_text = name_text
         if lore_lines:
             preview_text += "\n" + "\n".join(lore_lines)
         self.preview.SetLabel(preview_text)
 
         editor = self._self.editor
-        key, _ = self._self.Get_slot_map_key()
+        key, slot = self.slot_key
+        _, index = editor._edit_slot(key, slot, self.nbt_data)
+        if index is None:
+            return
+        if name_text == self.initial_name and lore_lines == self.initial_lore:
+            return
         undo = editor._capture_inventory_undo(editor.keys + [key])
-        tag = self.nbt_data.get('tag')
-        if tag is None:
-            tag = CompoundTag({})
-            self.nbt_data['tag'] = tag
-        tag['display'] = data['display']
+        tag = self.nbt_data.setdefault('tag', CompoundTag())
+        display = tag.setdefault('display', CompoundTag())
+        if name_text != self.initial_name:
+            display['Name'] = StringTag(name_text)
+            self.initial_name = name_text
+        if lore_lines != self.initial_lore:
+            display['Lore'] = ListTag([StringTag(line) for line in lore_lines])
+            self.initial_lore = lore_lines
         editor._record_inventory_undo(undo)
 
     def process_richtext(self, ctrl, single_line=False):
@@ -8503,8 +8514,11 @@ class ItemTools:
 
     def restore_full_durability(self, _self):
         """Restores a damageable item's durability without changing its other NBT."""
-        keys = _self.editor.keys + list(_self.Get_slot_map_key())
-        item = _self.editor.selected_player[keys]
+        key, slot = _self.Get_slot_map_key()
+        items, index = _self.editor._edit_slot(key, slot)
+        if index is None:
+            return
+        item = items[index]
         if not _item_has_durability(item, _self.editor.resources):
             return
         tag = item.get('tag')
@@ -8512,7 +8526,7 @@ class ItemTools:
             return
         damage = tag.get('Damage')
         if isinstance(damage, (ByteTag, ShortTag, IntTag, LongTag)) and damage.py_int > 0:
-            undo = _self.editor._capture_inventory_undo(keys[:-1])
+            undo = _self.editor._capture_inventory_undo(_self.editor.keys + [key])
             tag['Damage'] = type(damage)(0)
             _self.editor._record_inventory_undo(undo)
 
@@ -8604,10 +8618,13 @@ class ItemTools:
         _self.editor._record_inventory_undo(undo)
 
     def make_unbreakable(self, _self):
-        keys = _self.editor.keys + list(_self.Get_slot_map_key())
-        last_data = _self.editor.selected_player[keys]
+        key, slot = _self.Get_slot_map_key()
+        items, index = _self.editor._edit_slot(key, slot)
+        if index is None:
+            return
+        last_data = items[index]
 
-        undo = _self.editor._capture_inventory_undo(keys[:-1])
+        undo = _self.editor._capture_inventory_undo(_self.editor.keys + [key])
         tag = last_data.get('tag')
         if tag is None:
             tag = CompoundTag({})
@@ -8620,10 +8637,13 @@ class ItemTools:
         _self.editor._record_inventory_undo(undo)
 
     def keep_on_death(self, _self):
-        keys = _self.editor.keys + list(_self.Get_slot_map_key())
-        last_data = _self.editor.selected_player[keys]
+        key, slot = _self.Get_slot_map_key()
+        items, index = _self.editor._edit_slot(key, slot)
+        if index is None:
+            return
+        last_data = items[index]
 
-        undo = _self.editor._capture_inventory_undo(keys[:-1])
+        undo = _self.editor._capture_inventory_undo(_self.editor.keys + [key])
         tag = last_data.get('tag')
         if tag is None:
             tag = CompoundTag({})
@@ -8654,9 +8674,10 @@ class ItemTools:
                 return
 
             # Applies the trim to the selected item's NBT.
-            keys = _self.editor.keys + list(_self.Get_slot_map_key())
-            current_nbt_data = _self.editor.selected_player[keys]
-            undo = _self.editor._capture_inventory_undo(keys[:-1])
+            _, index = _self.editor._edit_slot(key, slot, current_nbt_data)
+            if index is None:
+                return
+            undo = _self.editor._capture_inventory_undo(_self.editor.keys + [key])
             if current_nbt_data.get('tag', None):
                 current_nbt_data['tag']['Trim'] = CompoundTag({
                     'Material': StringTag(material_key),
@@ -8677,8 +8698,12 @@ class ItemTools:
             _self.editor._record_inventory_undo(undo)
             _self.editor.selected_player.save_player()
             panel.Close()
+
         def on_remove_all(evt):
-            undo = _self.editor._capture_inventory_undo(keys[:-1])
+            _, index = _self.editor._edit_slot(key, slot, current_nbt_data)
+            if index is None:
+                return
+            undo = _self.editor._capture_inventory_undo(_self.editor.keys + [key])
             if 'tag' in current_nbt_data:
                 current_nbt_data['tag'].pop('Trim', None)
                 current_nbt_data['tag'].pop('customColor', None)
@@ -8687,9 +8712,11 @@ class ItemTools:
             _self.editor.selected_player.save_player()
             panel.Close()
 
-        keys = _self.editor.keys + list(_self.Get_slot_map_key())
-
-        current_nbt_data = _self.editor.selected_player[keys]
+        key, slot = _self.Get_slot_map_key()
+        items, index = _self.editor._edit_slot(key, slot)
+        if index is None:
+            return
+        current_nbt_data = items[index]
         panel = wx.Frame(_self, title="Edit Armor Trim", size=(400, 400),
                          style=_float_on_parent_style())
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -8991,16 +9018,12 @@ class ItemTools:
         BLACK = wx.Colour(0, 0, 0)
         GREEN = wx.Colour(0, 255, 0)
 
-        title = _self.Parent.Parent.GetTitle()
         key, slot = _self.Get_slot_map_key()
         keys = _self.editor.keys + [key]
-        container = _self.editor.selected_player[keys]
-        if any(ct in title for ct in CONTAINER_TYPES):
-            for index, entry in enumerate(container):
-                if entry['Slot'].py_int == slot:
-                    slot = index
-                    break
-        current_nbt = container[slot]
+        items, index = _self.editor._edit_slot(key, slot)
+        if index is None:
+            return
+        current_nbt = items[index]
         item_type = get_item_type(current_nbt['Name'].py_str.split(':')[-1])
         normal_ids = list(valid_enchants.get(item_type, []))
         all_ids = list(enchantments)
@@ -9167,6 +9190,9 @@ class ItemTools:
                         'lvl': ShortTag(selected_levels[ench_id])
                     }))
 
+            _, index = _self.editor._edit_slot(key, slot, current_nbt)
+            if index is None:
+                return
             if not tag_list and not source_enchants and 'tag' not in current_nbt:
                 panel.Close()
                 return
@@ -9175,7 +9201,7 @@ class ItemTools:
             if tag is None:
                 tag = CompoundTag({})
                 current_nbt['tag'] = tag
-            tag['Damage'] = IntTag(0)
+            # Only the enchantments change. Wear and other item details stay as they were.
             tag['ench'] = tag_list
             _self.editor._record_inventory_undo(undo)
             _self.editor.selected_player.save_player()
@@ -9215,15 +9241,10 @@ class ItemTools:
                 break
 
     def edit_name_lore(self, event, _self):
-        name_lore = BedrockNameTagAndLoreEditor(_self)
-        name_lore.Show(True)
+        BedrockNameTagAndLoreEditor(_self)
 
     def edit_tag_window(self, event, _self):
-        # Creates the TAGEditor window
-        tagedit = TAGEditor(_self, "Snbt Editor", _self,_self.last_key, _self.slot )
-
-        # Shows the editor window
-        tagedit.Show(True)
+        TAGEditor(_self, "SNBT Editor", _self, _self.last_key, _self.slot)
 
     def banner_editor(self, event, _self):
         banner_select = BannerSelector(self, _self)
@@ -9848,8 +9869,11 @@ class IconButton(wx.Panel):
             self.Bind(wx.EVT_MENU, lambda e, btn=self: self.tools.paste_tag(btn), menu_paste)
 
         if button.GetName() != "Empty":
-            keys = self.editor.keys + list(self.Get_slot_map_key())
-            last_data = self.editor.selected_player[keys]
+            items, index = self.editor._edit_slot(*self.Get_slot_map_key())
+            if index is None:
+                menu.Destroy()
+                return
+            last_data = items[index]
             menu_copy = wx.MenuItem(menu, wx.ID_ANY, "Copy")
             menu.Append(menu_copy)
             self.Bind(wx.EVT_MENU, lambda e, btn=self: self.tools.copy_tag(btn), menu_copy)
@@ -10584,7 +10608,6 @@ class IconButton(wx.Panel):
         self.button.Unbind(wx.EVT_LEFT_UP, handler=self.on_left_click)
         self.button.Unbind(wx.EVT_ENTER_WINDOW, handler=self.on_hover_enter)
         self.button.Unbind(wx.EVT_LEFT_DOWN, handler=self.OnMouseDown)
-        self.button.Unbind(wx.EVT_LEFT_UP, handler=self.on_left_click)
         self.button.Unbind(wx.EVT_RIGHT_DOWN, handler=self.on_right_click)
         self.button.Unbind(wx.EVT_MOTION, handler=self.OnMouseMove)
 
@@ -12366,23 +12389,8 @@ class MyTreeCtrl(wx.TreeCtrl):
                 self.InsertItemsFromList(item['children'], node, appendafter=True)
         return newitems
 
-    def loop_all_tree_keys(self):
-        root = self.GetRootItem()
-        nc = self.GetChildrenCount(root, 0)
-        child, cookie = self.GetFirstChild(root)
-        orderit = []
-        orderit.append(self.GetItemData(child)[0])
-        for i in range(nc):
-            child, cookie = self.GetNextChild(child, cookie)
-            if child.IsOk():
-                orderit.append(self.GetItemData(child)[0])
-            else:
-                break
-        return orderit
-
 class SmallEditDialog(wx.Frame):
-    GRID_ROWS = 2
-    GRID_COLUMNS = 2
+    """Edits one NBT tag or opens the selected data as editable text."""
 
     def __init__(
             self, parent, oper_name, tag_type_name, item, tree, bitmap_icon, image_map
@@ -12422,18 +12430,15 @@ class SmallEditDialog(wx.Frame):
                 name, data = None, self.data
             if isinstance(data, abc.ABCMeta):
                 meta = True
-            final_name, final_value = None, None
             self.name_field.Disable(), self.value_field.Disable()
             if oper_name == "Add":
                 self.name_field.Enable(), self.value_field.Enable()
                 f_child = self.tree.GetFirstChild(item)[0]
                 if f_child.IsOk():
                     if isinstance(self.tree.GetItemData(f_child), tuple):
-                        name, type_t = self.tree.GetItemData(f_child)
                         self.name_field.SetValue("")
                         self.value_field.SetValue("")
                     else:
-                        type_t = self.tree.GetItemData(f_child)
                         self.name_field.Disable()
                         self.value_field.SetValue("")
             else:
@@ -12528,10 +12533,10 @@ class SmallEditDialog(wx.Frame):
             self.add_edit(evt, oper_name, data, item, tag_type_name)
 
     def add_edit(self, evt, oper_name, data, item, tag_type_name):
+        """Updates the selected row or adds a child to the tree without writing to the world."""
         def set_data_tree(data):
             name, meta = None, False
             key, value = self.name_field.GetValue(), self.value_field.GetValue()
-            set_string = f"{key}: {value}"
             if isinstance(data, tuple):
                 name, data = data
             if isinstance(data, abc.ABCMeta):
@@ -12557,41 +12562,25 @@ class SmallEditDialog(wx.Frame):
             self.tree.SetItemText(item, set_string)
 
             self.tree.SetItemData(item, set_data)
-            entries = self.tree.GetChildrenCount(item, 0)
 
-        def add_data_tree(item, data):
+        def add_data_tree(item):
             tag_type_data = [tag_class for tag_class in self.image_map if tag_class.__name__ ==
                              tag_type_name.replace(" ", "")][0]
             self.other = self.image_map[TAG_String]
-            name, meta = None, False
-            name, value = self.name_field.GetValue(), self.value_field.GetValue()
-            if name == '':
-                name = None
-
-            tipe = data[1] if isinstance(data, tuple) else data
-
-            entries = 0
-            set_string = f"{name}: {value}"
-
+            # A compound stores each child by name. A list stores only the values in order.
+            name = self.name_field.GetValue() or None
+            value = self.value_field.GetValue()
             if isinstance(tag_type_data(), (IntArrayTag, LongArrayTag, ByteArrayTag)):
                 value, tipe = self.nbt_clean_array_string(value, str(type(tag_type_data())).split(".")[-1][0])
-                t_value, entries = '' if meta else value, len(value)
-                set_string = f"{name}:{t_value} [{entries} {tipe}]" if name else f"{t_value}:[{entries} {tipe}]"
+                entries = len(value)
+                set_string = f"{name}:{value} [{entries} {tipe}]" if name else f"{value}:[{entries} {tipe}]"
                 set_data = (name, value) if name else value
-            elif isinstance(tag_type_data(), (ListTag, CompoundTag)):
-                if isinstance(tipe, ListTag):
-                    set_string = f"{name} entries {entries}" if name else f"entries {entries}"
-                    set_data = (name, tag_type_data(value)) if name else tag_type_data(value)
-                else:
-                    set_string = f"{name} entries {entries}" if name else f"entries {entries}"
-                    set_data = (name, tag_type_data(value)) if name else tag_type_data(value)
             else:
-                if isinstance(tipe, ListTag):
-                    set_string = f"{name}:{value}" if name else f"{value}"
-                    set_data = (name, tag_type_data(value)) if name else tag_type_data(value)
+                if isinstance(tag_type_data(), (ListTag, CompoundTag)):
+                    set_string = f"{name} entries 0" if name else "entries 0"
                 else:
                     set_string = f"{name}:{value}" if name else f"{value}"
-                    set_data = (name, tag_type_data(value)) if name else tag_type_data(value)
+                set_data = (name, tag_type_data(value)) if name else tag_type_data(value)
 
             new_child = self.tree.AppendItem(item, set_string)
             self.tree.SetItemData(new_child, set_data)
@@ -12607,49 +12596,7 @@ class SmallEditDialog(wx.Frame):
         if oper_name == "Edit":
             set_data_tree(data)
         elif oper_name == "Add":
-            add_data_tree(item, data)
-        self.Close()
-
-    def value_changed(self, evt):
-        tag_value = evt.GetString()
-        self.value_field.ChangeValue(str(self.data_type_func(tag_value)))
-
-    def change_tag_type_func(self, tag_type, name_value=[False, False]):
-        if name_value[0]:
-            self.name_field.Disable()
-        if name_value[1]:
-            self.value_field.Disable()
-        if tag_type in ("IntTag", "LongTag", "ShortTag", "ByteTag"):
-            self.data_type_func = lambda x: int(float(x))
-            self.value_field.Enable()
-
-        elif tag_type in ("FloatTag", "DoubleTag"):
-            self.data_type_func = lambda x: str(float(x))
-            self.value_field.Enable()
-
-        if tag_type in ("ByteArrayTag", "IntArrayTag", "LongArrayTag"):
-            self.value_field.ChangeValue(
-                str("[0 0 0]")
-            )
-            self.value_field.Enable()
-        if tag_type in ("NamedTag", "CompoundTag"):
-            self.value_field.ChangeValue(
-                str("")
-            )
-
-    def get_selected_tag_type(self):
-        for rd_btn in self.radio_buttons:
-            if rd_btn.GetValue():
-                return rd_btn.nbt_tag_class
-        return None
-
-    def save(self, evt):
-        self.save_callback(
-            self.name_field.GetValue(),
-            self.data_type_func(self.value_field.GetValue()),
-            self.get_selected_tag_type(),
-            self.old_name,
-        )
+            add_data_tree(item)
         self.Close()
 
 class NBTEditor(wx.Panel):
@@ -13104,14 +13051,6 @@ class NBTEditor(wx.Panel):
         elif op_name == "delete":
             selected_tag = self.tree.GetFocusedItem()
             self.tree.Delete(selected_tag)
-        else:
-            if op_name == "bytetag":
-                selected_tag = self.tree.GetFocusedItem()
-                name, data = self.tree.GetItemData(selected_tag)
-                edit_dialog = SmallEditDialog(self, op_name, data, selected_tag, self.tree, None)
-                style = self.edit_dialog.GetWindowStyle()
-                edit_dialog.SetWindowStyle(style | wx.FRAME_FLOAT_ON_PARENT)
-                edit_dialog.Show()
 
     def _generate_menu(self, include_add_tag=False):
         menu = wx.Menu()
@@ -18054,7 +17993,7 @@ class UniqueObjectDict:
             raise ValueError("Only dictionaries can be stored in UniqueObjectDict.")
 
         # A chest can have a named record where its neighbor has an empty group of tags.
-        # Keep these separate without changing how either is stored in the world.
+        # Comparing only matching tag types keeps these records separate without changing the saved data.
         entity_type = type(obj.get('entity_data'))
         for index, stored in enumerate(self.obj_list):
             if type(stored.get('entity_data')) is entity_type and stored == obj:
@@ -22641,7 +22580,6 @@ class BufferWorldTool(wx.Frame):
             shutil.copy(pathname + "/level.dat", world_buffer_f + "/level.dat")
             if (source_path / "world_icon.jpeg").is_file():
                 shutil.copy(pathname + "/world_icon.jpeg", world_buffer_f + "/world_icon.jpeg")
-            header, new_raw = b'', b''
 
             with open(world_buffer_f + "/levelname.txt", "w") as data:
                 data.write("BufferLevel")
@@ -22675,7 +22613,6 @@ class BufferWorldTool(wx.Frame):
             self.Onmsgbox("Buffer World Created", f"Open {folder} in Amulet to pull chunks.")
         else:  # Java Edition
             pathlocal = os.getenv('APPDATA', '')
-            pathname = ''
             mc_path = ''.join([pathlocal,
                                r'/.minecraft/saves'])
             with wx.DirDialog(None, "Select the source world folder", mc_path,
