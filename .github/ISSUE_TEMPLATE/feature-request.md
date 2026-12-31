@@ -1,6 +1,6 @@
 ---
 name: Feature Request (Simple)
-about: Suggest an improvement or new feature using a flexible template.
+about: Suggest a new tool or improvement using a template you can edit.
 title: "[FEATURE] "
 labels: enhancement
 assignees: ''
@@ -8,28 +8,38 @@ assignees: ''
 
 # Feature Request
 
-If possible, check for similar requests first. Describe your idea in your own words. Remove sections that do not apply.
+> You can edit this template, remove optional sections or use your own format. Please keep enough detail for others to understand your idea.
+>
+> To start from scratch, choose a blank issue.
 
-## Affected tool or component
+Check for similar requests and see if the latest version of Multi Tools already offers this option.
 
-Which tool or part of the plugin would this concern? (Optional)
+## Tool or area (Optional)
+
+Which tool or area is this idea for?
+
+**Examples**
+
+* Inventory Editor
+* Finder Replacer
+* Buffer World Tool
+* Material Counter
+* Installation or documentation
+* New tool idea
+* Other / Not sure
 
 ## Describe the feature
 
 What would you like to see added or improved?
 
-## Problem or limitation
+If you have an idea of how it could work, feel free to share it.
 
-What issue, limitation, or inconvenience would this address? (Optional)
+## Why would this be useful? (Optional)
 
-## Proposed solution
+What problem would this solve, or when would you use it? If you already have a workaround, what could be better?
 
-How might this work? A technical implementation is not required. (Optional)
+## Examples and other notes (Optional)
 
-## Alternatives considered
+Share any examples, screenshots or sketches that help explain your idea. If it depends on a particular setup, include the relevant versions or world type.
 
-Have you considered any other approaches or workarounds? (Optional)
-
-## Additional notes
-
-Add screenshots, mockups, references, compatibility details, or extra context here. (Optional)
+Before posting, hide usernames, file paths, world coordinates and private messages. Never share passwords or private world files.

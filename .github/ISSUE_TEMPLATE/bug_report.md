@@ -1,6 +1,6 @@
 ---
 name: Bug Report (Simple)
-about: Report a problem using a flexible template.
+about: Report a problem using a template you can edit.
 title: "[BUG] "
 labels: bug
 assignees: ''
@@ -8,11 +8,24 @@ assignees: ''
 
 # Bug Report
 
-If possible, check existing issues and test the latest community-maintained version. Provide the details you know. Remove sections that do not apply. Do not share private world data or unredacted personal information.
+> You can edit this template, remove optional sections or use your own format. Please keep enough detail for someone else to reproduce the issue.
+>
+> To start from scratch, choose a blank issue.
 
-## Affected tool or file
+Check for similar reports first. If you try again, use a copy of your world and the latest version of Multi Tools if available.
 
-Which tool, window, or operation is involved? (Optional)
+## Tool or area (Optional)
+
+Which tool or area has the problem?
+
+**Examples**
+
+* Inventory Editor
+* Finder Replacer
+* Buffer World Tool
+* Material Counter
+* Installation or documentation
+* Other / Not sure
 
 ## Describe the issue
 
@@ -27,24 +40,21 @@ What happened?
 
 ## Expected behavior
 
-What should happen instead?
+What should have happened instead?
 
 ## Environment
 
-- Operating system:
-- Amulet version:
-- Minecraft edition (Java / Bedrock / Both / Unknown / Not applicable):
-- Minecraft version:
-- Plugin branch / version:
+* Operating system and version:
+* Minecraft edition (Java Edition / Bedrock Edition / Both / Unknown / Not applicable):
+* Amulet version (Optional):
+* Minecraft version (Optional):
+* Multi Tools version or file name (Optional):
+* World type (Optional):
 
-## Console errors or logs
+## Logs, files and other notes (Optional)
 
-Paste relevant errors here, if available.
+Include any settings you have not already mentioned, such as the search mode, inventory slot or direction of a transfer.
 
-## Screenshots or videos
+You can paste relevant errors or log messages here and attach screenshots or a short video.
 
-(Optional)
-
-## Additional notes
-
-Anything else that may help explain or reproduce the issue. (Optional)
+Before posting, hide usernames, file paths, world coordinates and private messages. Never share passwords or private world files.
