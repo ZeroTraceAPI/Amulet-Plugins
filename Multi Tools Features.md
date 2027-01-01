@@ -13,7 +13,7 @@ Multi Tools extends Amulet Editor with tools for editing Minecraft worlds, inven
   - **Item editing:** Supports customizing enchantments, names and lore, armor trims, banner and shield patterns, fireworks, and item NBT. Supported equipment can have its durability adjusted or restored, be made unbreakable, or be changed to another material while retaining its other item data. Items can also be marked to remain after death.
   - **Container editing:** Opens supported containers stored within inventories, including nested containers and bundles. Previews selected chests (including double, trapped, and copper chests), barrels, shulker boxes, hoppers, dispensers, droppers, furnaces, brewing stands, and crafters. Direct editing is available for supported Overworld containers without loot tables; other readable containers may be preview-only.
   - **Add-on support:** Loads extracted Bedrock Edition add-on packs for supported custom items, textures, and display names.
-- **NBT Editor For Players:** Views and edits Bedrock Edition player NBT, including inventories, attributes, abilities, effects, and other stored properties. The Root option in the Data dropdown exposes the complete player record. Includes NBT file import / export and player removal.
+- **NBT Editor For Players:** Edits player data. In Bedrock Edition, select **Root** to see the full record, including inventories, attributes, abilities and effects. In Java Edition, choose **Inventory** or **EnderItems** for the Ender Chest. Use **Save File** to export the displayed data or **Save Player** to write changes to the world. Choose the same category when loading a file. Removing a player cannot be undone. The Java Edition local player cannot be removed here.
 - **Set Player Data:** Changes player position, rotation, dimension, and game mode. Includes Bedrock Edition achievement restoration and Hardcore toggling where supported, along with a Java Edition Hardcore recovery option.
 
 ## Entity and Village Management
@@ -26,9 +26,9 @@ Multi Tools extends Amulet Editor with tools for editing Minecraft worlds, inven
 ## Building and Block Editing
 
 - **Finder Replacer:** Searches for blocks by name and properties, filters and selects results, edits block data, and applies replacements. Includes a block-list helper and saving / loading search results.
-- **Material Counter:** Counts blocks within a selection to estimate the materials used in a build. Supports sorting by selection order, name, or quantity, optional air exclusion, readable names or groups of 64 blocks and the remainder, and `TXT` or `CSV` export without recounting.
-- **Shape Painter:** Paints blocks using configurable shapes, including circles, squares, domes, pyramids, walls, and tunnels. Some brush functions have limited support.
-- **Random Filler:** Fills selected areas with a mixture of blocks or replaces specific blocks with randomized alternatives.
+- **Material Counter:** Counts blocks in your selection. Overlapping areas count only once. Sort by selection order, name or quantity, hide air, or show readable names. Groups of 64 show the total in equal groups plus a remainder, even for items that stack differently. Export the displayed results as `TXT` or `CSV` without counting again.
+- **Shape Painter:** Paints circles, diamonds, squares, pyramids, domes, bowls and walls. Press P to pause or resume the pointer. The tunnel option does not create a selection.
+- **Random Filler:** Fill cycles through the shuffled Replace list at random positions. With **Replace blocks** checked, each matching block type and set of properties gets the same result. Blocks on the Keep list stay in place.
 - **Image Or Maps To Frames:** Imports images, creates map walls using regular or glow item frames, reuses existing maps, exports map images, and manages stored map data.
 
 ## Selection and Chunk Management

@@ -1,6 +1,7 @@
 ﻿import tempfile
 import shutil
 from leveldb import LevelDB
+from itertools import islice
 import collections
 import sys
 import ctypes
@@ -37,7 +38,6 @@ from amulet.api.selection import SelectionBox
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import EVT_POINT_CHANGE
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import PointChangeEvent
 from amulet_map_editor.programs.edit.api.behaviour.pointer_behaviour import PointerBehaviour
-from amulet.api.data_types import PointCoordinates
 from amulet_map_editor.programs.edit.api.events import (
     InputPressEvent,
     EVT_INPUT_PRESS,
@@ -59,7 +59,6 @@ from amulet_map_editor.api.wx.ui.version_select import VersionSelect
 nbt_resources = image.nbt
 import json
 import hashlib
-from collections.abc import MutableMapping, MutableSequence
 import abc
 from amulet_nbt import *
 import os
@@ -143,10 +142,6 @@ def _clamp_window_to_display(window, width_fraction=0.96, height_fraction=0.92):
 if TYPE_CHECKING:
     from amulet.api.level import BaseLevel
     from amulet_map_editor.programs.edit.api.canvas import EditCanvas
-
-def block_enty_raw_cords(x, y, z):
-    data = CompoundTag({'x': IntTag(), 'y': IntTag(), 'z': IntTag()}).to_nbt(compressed=False, little_endian=True)
-    return data[3:-1]
 
 def unpack_nbt_list(raw_nbt: bytes):
     nbt_list = []
@@ -12038,18 +12033,25 @@ class SmallEditDialog(wx.Frame):
             self.Layout()
 
     def update_tree(self, evt):
-        def get_real_nbt(map_list):
-            return reduce(operator.getitem, map_list[:-1], self.raw_nbt)
-
-        updated_nbt = get_real_nbt(self.f_path)
-        if len(self.f_path) == 0:
-            self.raw_nbt = from_snbt(self.value_field.GetValue())
-        else:
-            updated_nbt[self.f_path[-1]] = from_snbt(self.value_field.GetValue())
-        if isinstance(self.Parent.Parent, EntitiePlugin):
-            EntitiePlugin.update_player_data(self, self.raw_nbt)
-        elif isinstance(self.Parent.Parent, Inventory):
-            Inventory.update_player_data(self, self.raw_nbt)
+        editor = self.Parent
+        owner = editor.Parent
+        try:
+            value = from_snbt(self.value_field.GetValue())
+            if self.f_path:
+                container = reduce(operator.getitem, self.f_path[:-1], self.raw_nbt)
+                container[self.f_path[-1]] = value
+            else:
+                if not isinstance(value, CompoundTag):
+                    raise ValueError("The root must be a compound enclosed in braces.")
+                self.raw_nbt = value
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError, SNBTParseError) as error:
+            wx.MessageBox(f"Check the tag and try again.\n{error}", "Invalid SNBT", wx.OK | wx.ICON_ERROR, self)
+            return
+        if isinstance(owner, Inventory):
+            owner.update_player_data(self.raw_nbt)
+        elif isinstance(owner, EntitiePlugin):
+            editor.show_data(self.raw_nbt, expand_first=True, keep_view=True)
+        self.Close()
 
     def nbt_clean_array_string(self, strr, ntype):
         import re
@@ -12138,29 +12140,26 @@ class NBTEditor(wx.Panel):
         wx.Panel.__init__(self, parent)
         self.sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.SetSizer(self.sizer)
-        self.nbt_new = CompoundTag()
-        self.nbt_data = nbt_data
-        self.copy_data = None
         self.image_list = wx.ImageList(32, 32)
+        self._tag_options = (
+            (ByteTag, "Byte Tag", nbt_resources.nbt_tag_byte),
+            (ShortTag, "Short Tag", nbt_resources.nbt_tag_short),
+            (IntTag, "Int Tag", nbt_resources.nbt_tag_int),
+            (LongTag, "Long Tag", nbt_resources.nbt_tag_long),
+            (FloatTag, "Float Tag", nbt_resources.nbt_tag_float),
+            (DoubleTag, "Double Tag", nbt_resources.nbt_tag_double),
+            (StringTag, "String Tag", nbt_resources.nbt_tag_string),
+            (CompoundTag, "Compound Tag", nbt_resources.nbt_tag_compound),
+            (ListTag, "List Tag", nbt_resources.nbt_tag_list),
+            (ByteArrayTag, "Byte Array Tag", nbt_resources.nbt_tag_array),
+            (LongArrayTag, "Long Array Tag", nbt_resources.nbt_tag_array),
+            (IntArrayTag, "Int Array Tag", nbt_resources.nbt_tag_array),
+        )
         self.image_map = {
-            TAG_Byte: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_byte.bitmap())),
-            TAG_Short: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_short.bitmap())),
-            TAG_Int: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_int.bitmap())),
-            TAG_Long: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_long.bitmap())),
-            TAG_Float: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_float.bitmap())),
-            TAG_Double: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_double.bitmap())),
-            TAG_String: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_string.bitmap())),
-            TAG_Compound: self.image_list.Add(
-                self.resize_resorce(nbt_resources.nbt_tag_compound.bitmap())
-            ),
-            NamedTag: self.image_list.ImageCount - 1,
-            TAG_List: self.image_list.Add(self.resize_resorce(nbt_resources.nbt_tag_list.bitmap())),
-            TAG_Byte_Array: self.image_list.Add(
-                self.resize_resorce(nbt_resources.nbt_tag_array.bitmap())
-            ),
-            TAG_Int_Array: self.image_list.ImageCount - 1,
-            TAG_Long_Array: self.image_list.ImageCount - 1,
+            tag_type: self.image_list.Add(self.resize_resorce(resource.bitmap()))
+            for tag_type, _, resource in self._tag_options
         }
+        self.image_map[NamedTag] = self.image_map[CompoundTag]
         self.other = self.image_map[TAG_String]
         self.tree = self.build_tree(nbt_data)
         self.callback = callback
@@ -12171,251 +12170,142 @@ class NBTEditor(wx.Panel):
         result = wx.Bitmap(image)
         return result
 
-    def build_to(self, evt, opt='raw'):
-        tree = self.tree
+    def _children(self, parent):
+        child, cookie = self.tree.GetFirstChild(parent)
+        while child.IsOk():
+            yield child
+            child, cookie = self.tree.GetNextChild(parent, cookie)
 
-        def root_path(child):
-            nbt_path_keys = []
-            if isinstance(tree.GetItemData(child), tuple):
-                name, data = tree.GetItemData(child)
-                nbt_path_keys.append(name)
-            sibl = tree.GetItemParent(child)
-            while sibl.IsOk():
-
-                if isinstance(tree.GetItemData(sibl), tuple):
-                    nname, ddata = tree.GetItemData(sibl)
-                    if ddata == ListTag:
-
-                        index = 0
-                        item_num = tree.GetChildrenCount(sibl, recursively=False)
-                        f_child, f_c = tree.GetFirstChild(sibl)
-                        f_item = tree.GetFocusedItem()
-                        f_par = tree.GetItemParent(f_item)
-                        if len(nbt_path_keys) > 0:
-                            for xx in range(len(nbt_path_keys) - 1):
-                                f_par = tree.GetItemParent(f_par)
-                        else:
-                            f_par = tree.GetFocusedItem()
-                        for c in range(item_num):
-                            if f_child == f_par:
-                                index = c
-                                nbt_path_keys.append(index)
-                            f_child, f_c = tree.GetNextChild(f_child, f_c)
-                    nbt_path_keys.append(nname)
-
-                sibl = tree.GetItemParent(sibl)
-            nbt_path_keys.reverse()
-            return nbt_path_keys[1:]
-
-        def get_nbt(data_nbt, map_list):
-            return reduce(operator.getitem, map_list[:-1], data_nbt)
-
-        def get_real_nbt(data_nbt, map_list):
-            return reduce(operator.getitem, map_list, data_nbt)
-
-        def loop_tree_nodes(node, da_nbt):
-            def is_comp(child, da_nbt):
-                fcnt = tree.GetChildrenCount(child, 0)
-                if isinstance(tree.GetItemData(child), tuple):
-                    temp_comp = CompoundTag()
-                    if tree.GetItemData(child)[1]() == CompoundTag():
-                        for x in range(fcnt):
-                            inner_child, cc = tree.GetFirstChild(child)
-                            if inner_child.IsOk():
-                                for xx in range(fcnt):
-                                    if isinstance(tree.GetItemData(inner_child), tuple):
-                                        k, v = tree.GetItemData(inner_child)
-                                    else:
-                                        v = tree.GetItemData(inner_child)
-                                    if v == ListTag:
-                                        temp_comp[k] = is_list(inner_child, da_nbt)
-                                    elif v == CompoundTag:
-                                        temp_comp[k] = is_comp(inner_child, da_nbt)
-                                    else:
-                                        temp_comp[k] = v
-                                    inner_child, cc = tree.GetNextChild(inner_child, cc)
-                        return temp_comp
-
-            def is_list(child, da_nbt):
-                first_child, c = tree.GetFirstChild(child)
-                if first_child.IsOk():
-                    temp_list = ListTag()
-                    fcnt = tree.GetChildrenCount(child, 0)
-                    if isinstance(tree.GetItemData(first_child), abc.ABCMeta):
-                        for x in range(fcnt):
-                            inner_child, cc = tree.GetFirstChild(first_child)
-                            if inner_child.IsOk():
-                                temp_comp = CompoundTag()
-                                icnt = tree.GetChildrenCount(first_child, 0)
-                                for xx in range(icnt):
-                                    k, v = tree.GetItemData(inner_child)
-                                    if isinstance(v, abc.ABCMeta):
-                                        if v == CompoundTag:
-                                            temp_comp[k] = is_comp(inner_child, da_nbt)
-                                        elif v == ListTag:
-                                            temp_comp[k] = is_list(inner_child, da_nbt)
-                                    else:
-                                        temp_comp[k] = v
-                                    inner_child, cc = tree.GetNextChild(inner_child, cc)
-                                temp_list.append(temp_comp)
-                            first_child, c = tree.GetNextChild(first_child, c)
-                        return temp_list
-                    else:
-                        inner_child, cc = tree.GetFirstChild(child)
-                        if inner_child.IsOk():
-                            for x in range(fcnt):
-                                v = tree.GetItemData(inner_child)
-                                temp_list.append(v)
-                                inner_child, cc = tree.GetNextChild(inner_child, cc)
-                        return temp_list
-                else:
-                    key, value = tree.GetItemData(child)
-                    if value == CompoundTag or value == ListTag:
-                        return value()
-                    else:
-                        return value
-
-            nc = tree.GetChildrenCount(node, 0)
-            child, cookie = tree.GetFirstChild(node)
-            if child.IsOk():
-                if isinstance(tree.GetItemData(child), tuple):
-                    for i in range(nc):
-                        key, value = tree.GetItemData(child)[0], tree.GetItemData(child)[1]
-                        if type(value) == abc.ABCMeta:
-                            the_path = root_path(child)
-                            new = get_nbt(da_nbt, the_path[:-1])
-                            if type(value()) == CompoundTag:
-                                new[the_path[-1]] = is_comp(child, da_nbt)
-                            else:
-                                new[the_path[-1]] = is_list(child, da_nbt)
-                        else:
-                            the_path = root_path(child)
-                            new = get_nbt(da_nbt, the_path)
-                            new[the_path[-1]] = value
-                        child, cookie = tree.GetNextChild(child, cookie)
-
-        if opt == 'snbt':
-            f_item = self.tree.GetFocusedItem()
-
-            root_tree = self.tree.GetRootItem()
-            loop_tree_nodes(root_tree, self.nbt_new)
-            t_path = root_path(f_item)
-
-            selected_nbt = get_real_nbt(self.nbt_new, t_path)
-            if hasattr(selected_nbt, 'items'):
-                tsnbt = []
-                for k, v in selected_nbt.items():
-                    tsnbt.append(CompoundTag({k: v}).to_snbt(5))
-                snbt = '{' + ''.join([f" {x[1:-2]}," for x in tsnbt]) + "\n}"
-                pat = re.compile(r'[A-Za-z0-9._+-:]+(?=":\s)')
-                matchs = pat.finditer(snbt)
-                for i, x in enumerate(matchs):
-                    C1 = x.span()[0] - 1 - (i)
-                    C2 = x.span()[1] - 1 - (i)
-                    if ":" in x.group():
-                        C1 -= 2
-                        C2 += 2
-                    snbt = snbt[0:C1:] + snbt[C1 + 1::]
-                    snbt = snbt[0:C2:] + " " + snbt[C2 + 1::]
+    def _read_container(self, parent, is_list=False):
+        result = ListTag() if is_list else CompoundTag()
+        for child in self._children(parent):
+            data = self.tree.GetItemData(child)
+            if isinstance(data, tuple):
+                key, value = data
+            elif is_list:
+                value = data
             else:
-                snbt = selected_nbt.to_snbt(5)
-                pat = re.compile(r'[A-Za-z0-9._+-:]+(?=":\s)')
-                matchs = pat.finditer(snbt)
-                for i, x in enumerate(matchs):
-                    C1 = x.span()[0] - 1 - (i)
-                    C2 = x.span()[1] - 1 - (i)
-                    if ":" in x.group():
-                        C1 -= 2
-                        C2 += 2
-                    snbt = snbt[0:C1:] + snbt[C1 + 1::]
-                    snbt = snbt[0:C2:] + " " + snbt[C2 + 1::]
+                raise ValueError("Each entry in a compound needs a name.")
+            if value is CompoundTag or isinstance(value, CompoundTag):
+                value = self._read_container(child)
+            elif value is ListTag or (isinstance(value, ListTag) and self.tree.ItemHasChildren(child)):
+                value = self._read_container(child, True)
+            if is_list:
+                result.append(value)
+            else:
+                if key in result:
+                    raise ValueError(f"Two entries have the same name: {key}")
+                result[key] = value
+        return result
 
-            return t_path, self.nbt_new, snbt
+    def _selected_path(self):
+        tree = self.tree
+        item = tree.GetFocusedItem()
+        path = []
+        while item.IsOk() and item != tree.GetRootItem():
+            data = tree.GetItemData(item)
+            if isinstance(data, tuple):
+                path.append(data[0])
+            else:
+                index = 0
+                sibling = tree.GetPrevSibling(item)
+                while sibling.IsOk():
+                    index += 1
+                    sibling = tree.GetPrevSibling(sibling)
+                path.append(index)
+            item = tree.GetItemParent(item)
+        path.reverse()
+        return path
 
+    def build_to(self, evt, opt='raw'):
+        root = self.tree.GetRootItem()
+        if not root.IsOk():
+            raise ValueError("The root is missing. Reopen the record before saving.")
+        record = self._read_container(root)
+        if opt != 'snbt':
+            return record
+        path = self._selected_path()
+        selected = reduce(operator.getitem, path, record)
+        if isinstance(selected, CompoundTag) and selected:
+            lines = [CompoundTag({k: v}).to_snbt(5)[2:-2] for k, v in selected.items()]
+            text = "{\n" + ",\n".join(lines) + "\n}"
         else:
-            root_tree = self.tree.GetRootItem()
-            loop_tree_nodes(root_tree, self.nbt_new)
-            return self.nbt_new
+            text = selected.to_snbt(5)
+        text = re.sub(r'^( *)"([A-Za-z0-9._+-]+)"(?=: )', r'\1\2 ', text, flags=re.MULTILINE)
+        return path, record, text
 
-    def close(self, evt, parent):
-        parent.Close(True)
-        self.Close(True)
+    def read_for_save(self, title):
+        try:
+            return self.build_to(None)
+        except (ValueError, TypeError, NBTError) as error:
+            wx.MessageBox(str(error), title, wx.OK | wx.ICON_ERROR, self)
+            return None
+
+    def _branches(self, parent, path=()):
+        for index, child in enumerate(self._children(parent)):
+            if self.tree.ItemHasChildren(child):
+                data = self.tree.GetItemData(child)
+                key = data[0] if isinstance(data, tuple) else index
+                child_path = path + (key,)
+                yield child, child_path
+                yield from self._branches(child, child_path)
+
+    def show_data(self, data, *, expand_first=False, keep_view=False):
+        tree = self.tree
+        if keep_view:
+            expanded = {path for item, path in self._branches(tree.GetRootItem()) if tree.IsExpanded(item)}
+            scroll = tree.GetScrollPos(wx.VERTICAL)
+        dialog = getattr(self, 'edit_dialog', None)
+        if dialog and not keep_view:
+            dialog.Destroy()
+        tree.Freeze()
+        try:
+            self.copy_data = None
+            self.nbt_data = tree.nbt_data = data
+            tree.DeleteAllItems()
+            root = tree.AddRoot(f"{len(data)} entries")
+            tree.SetItemData(root, ("", data))
+            tree.SetItemImage(root, self.image_map.get(type(data), self.image_map[TAG_Compound]))
+            self._add_rows(root, data)
+            tree.Expand(root)
+            if expand_first:
+                first, _ = tree.GetFirstChild(root)
+                if first.IsOk():
+                    tree.Expand(first)
+            if keep_view:
+                for item, path in self._branches(root):
+                    if path in expanded:
+                        tree.Expand(item)
+                tree.SetScrollPos(wx.VERTICAL, scroll)
+        finally:
+            tree.Thaw()
+
+    def _add_rows(self, parent, data):
+        tree = self.tree
+        is_list = isinstance(data, ListTag)
+        for key, value in (enumerate(data) if is_list else data.items()):
+            if isinstance(value, CompoundTag) or (not is_list and isinstance(value, ListTag)):
+                label = f"{len(value)} entries"
+                if not is_list:
+                    label = f"{key} {label}"
+                stored = value if isinstance(value, ListTag) and not value else type(value)
+            else:
+                label = str(value) if is_list else f"{key}: {value}"
+                stored = value
+            child = tree.AppendItem(parent, label)
+            tree.SetItemData(child, stored if is_list else (key, stored))
+            tree.SetItemImage(child, self.image_map.get(type(value), self.other))
+            if stored is CompoundTag or stored is ListTag:
+                self._add_rows(child, value)
 
     def build_tree(self, data, x=0, y=0, root_tag_name=""):
-        try:
-            self.sizer.Remove(self.tree)
-            self.tree.DeleteAllItems()
-        except:
-            pass
-
-        self.nbt_data = data
-
-        def add_tree_node(_tree: wx.TreeCtrl, _parent, _items):
-            for key, value in _items.items():
-                new_child = None
-                if isinstance(value, MutableMapping):
-                    new_child = _tree.AppendItem(_parent, f"{key} {len(value)} entries")
-                    add_tree_node(_tree, new_child, value)
-                elif isinstance(value, MutableSequence):
-                    new_child = _tree.AppendItem(_parent, f"{key} {len(value)} entries")
-                    for i, item in enumerate(value):
-
-                        if isinstance(item, MutableMapping):
-
-                            child_child = _tree.AppendItem(new_child, f"{len(item)} entries")
-                            add_tree_node(_tree, child_child, item)
-                            tree.SetItemData(child_child, type(item))
-                            tree.SetItemImage(
-                                child_child,
-                                self.image_map.get(item.__class__, self.other),
-                                wx.TreeItemIcon_Normal,
-                            )
-                        else:
-                            child_child = _tree.AppendItem(new_child, f"{item}")
-                            tree.SetItemData(child_child, item)
-                            tree.SetItemImage(
-                                child_child,
-                                self.image_map.get(item.__class__, self.other),
-                                wx.TreeItemIcon_Normal,
-                            )
-
-                else:
-                    new_child = _tree.AppendItem(_parent, f"{key}: {value}")
-
-                if isinstance(value, (ListTag, CompoundTag)):
-
-                    tree.SetItemData(new_child, (key, type(value)))
-                    tree.SetItemImage(
-                        new_child, self.image_map.get(value.__class__, self.other)
-                    )
-
-                else:
-                    tree.SetItemData(new_child, (key, value))
-                    tree.SetItemImage(
-                        new_child, self.image_map.get(value.__class__, self.other)
-                    )
-
-        tree = MyTreeCtrl(self, wx.ID_ANY, wx.DefaultPosition, (10, 10),
-                          wx.TR_HAS_BUTTONS, self.nbt_data)
+        tree = MyTreeCtrl(self, wx.ID_ANY, wx.DefaultPosition, (10, 10), wx.TR_HAS_BUTTONS, data)
         tree.SetBackgroundColour((0, 0, 0))
         tree.SetForegroundColour((0, 255, 0))
-        font = wx.Font(14, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_MAX, wx.FONTWEIGHT_BOLD)
-
-        tree.SetFont(font)
+        tree.SetFont(wx.Font(14, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_MAX, wx.FONTWEIGHT_BOLD))
         tree.AssignImageList(self.image_list)
-        root_tag_name = f"{len(self.nbt_data)} entries"
-        root = tree.AddRoot(root_tag_name)
-        tree.SetItemData(root, ("", self.nbt_data))
-        tree.SetItemImage(
-            root,
-            self.image_map.get(
-                self.nbt_data.__class__, self.image_map[TAG_Compound]
-            ),
-            wx.TreeItemIcon_Normal,
-        )
-
-        add_tree_node(tree, root, self.nbt_data)
-        tree.Expand(root)
+        self.tree = tree
+        self.show_data(data)
         tree.Bind(wx.EVT_TREE_ITEM_RIGHT_CLICK, self.tree_right_click)
         tree.Bind(wx.EVT_LEFT_UP, self.tree_leftDC_click)
         self.sizer.Add(tree, 1, wx.ALL | wx.CENTER | wx.EXPAND)
@@ -12428,254 +12318,100 @@ class NBTEditor(wx.Panel):
         tree.Bind(wx.EVT_TREE_END_DRAG, self.OnEndDrag)
         return tree
 
+    def _tag_type(self, item):
+        value = self.tree.GetItemData(item)
+        if isinstance(value, tuple):
+            value = value[1]
+        return value if isinstance(value, type) else type(value)
+
+    def _open_dialog(self, item, action, tag_type=None):
+        previous = getattr(self, 'edit_dialog', None)
+        if previous:
+            previous.Destroy()
+        if action == "Edit_As":
+            name, icon = "SNBT", None
+        else:
+            tag_type = tag_type or self._tag_type(item)
+            name = tag_type.__name__
+            icon = self.image_list.GetBitmap(self.image_map[tag_type])
+        try:
+            dialog = SmallEditDialog(self, action, name, item, self.tree, icon, self.image_map)
+        except (ValueError, TypeError, KeyError, IndexError, NBTError) as error:
+            wx.MessageBox(str(error), "Could Not Open Tag", wx.OK | wx.ICON_ERROR, self)
+            return
+        self.edit_dialog = dialog
+        dialog.SetWindowStyle(dialog.GetWindowStyle() | wx.FRAME_FLOAT_ON_PARENT)
+        dialog.Show()
+
     def tree_leftDC_click(self, evt):
-        pt = (evt.x, evt.y)
-
-        item, a = self.tree.HitTest(pt)
-
-        if item == self.tree.GetFocusedItem() and evt.Button(wx.MOUSE_BTN_LEFT) and a == 64:
-            try:
-                self.edit_dialog.Destroy()
-            except:
-                pass
-            if isinstance(self.tree.GetItemData(item), tuple):
-                name, data = self.tree.GetItemData(item)
-
-            else:
-                data = self.tree.GetItemData(item)
-
-            if isinstance(data, abc.ABCMeta):
-                datat = type(data())
-            else:
-                datat = type(data)
-
-            self.has_list_type = str(datat).split(".")[-1][:-2]
-            icon = self.image_list.GetBitmap(self.image_map[datat])
-            try:
-                self.edit_dialog.Destroy()
-            except:
-                pass
-            self.edit_dialog = SmallEditDialog(self, "Edit", self.has_list_type, item, self.tree, icon, self.image_map)
-            style = self.edit_dialog.GetWindowStyle()
-            self.edit_dialog.SetWindowStyle(style | wx.FRAME_FLOAT_ON_PARENT)
-            self.edit_dialog.Show()
-
+        item, flags = self.tree.HitTest((evt.x, evt.y))
+        if (item.IsOk() and item == self.tree.GetFocusedItem()
+                and evt.Button(wx.MOUSE_BTN_LEFT) and flags == wx.TREE_HITTEST_ONITEMLABEL):
+            self._open_dialog(item, "Edit")
         evt.Skip()
 
     def tree_right_click(self, evt):
-        if isinstance(self.tree.GetItemData(evt.GetItem()), tuple):
-            tag_name, tag_obj = self.tree.GetItemData(evt.GetItem())
-            if type(tag_obj) == abc.ABCMeta:
-                tag_obj = tag_obj()
-        else:
-            tag_obj = self.tree.GetItemData(evt.GetItem())
-
-        menu = self._generate_menu(
-            isinstance(tag_obj, (MutableMapping, MutableSequence, NamedTag, CompoundTag, abc.ABCMeta))
-        )
-        self.PopupMenu(menu, evt.GetPoint())
-        menu.Destroy()
+        item = evt.GetItem()
+        if item.IsOk():
+            self.tree.SetFocusedItem(item)
+            menu = self._generate_menu(self._tag_type(item) in (CompoundTag, ListTag, NamedTag))
+            try:
+                self.PopupMenu(menu, evt.GetPoint())
+            finally:
+                menu.Destroy()
         evt.Skip()
 
-    def popup_menu_handler(self, op_map, op_sm_map, icon_sm_map, evt):
-        op_id = evt.GetId()
-        op_name = None
-        continues = True
-
-        if op_id in op_map:
-            op_name = op_map[op_id]
-
-        if op_id in op_sm_map:
-            tag_type = [tag_class for tag_class in self.image_map if tag_class.__name__ ==
-                        op_sm_map[op_id].replace(" ", "")][0]
-
-            item = self.tree.GetFocusedItem()
-
-            root = self.tree.GetRootItem()
-            n_child = self.tree.GetFirstChild(item)[0]
-            if root == item:
-                data = tag_type()
-            elif n_child.IsOk():
-
-                child_data = self.tree.GetItemData(n_child)
-
-                if not isinstance(child_data, tuple):
-                    data = child_data
-
-                    if type(data) == abc.ABCMeta:
-                        entries = self.tree.GetChildrenCount(item, 0)
-                        testdata = self.tree.GetItemText(item)
-                        self.tree.SetItemText(item, testdata.replace(f"{entries - 1} entries", f"{entries} entries"))
-                        new_child = self.tree.AppendItem(item, f"0 entries")
-                        self.tree.SetItemData(new_child, child_data())
-                        self.tree.SetItemImage(
-                            new_child,
-                            self.image_map.get(data().__class__, self.other),
-                            wx.TreeItemIcon_Normal,
-                        )
-                        self.tree.Expand(item)
-                        continues = False
+    def popup_menu_handler(self, actions, additions, evt):
+        item = self.tree.GetFocusedItem()
+        if not item.IsOk():
+            return
+        action = actions.get(evt.GetId())
+        tag_type = additions.get(evt.GetId())
+        if tag_type is not None:
+            if self._tag_type(item) is ListTag and tag_type is CompoundTag and self.tree.ItemHasChildren(item):
+                count = self.tree.GetChildrenCount(item, False)
+                label = self.tree.GetItemText(item)
+                self.tree.SetItemText(item, label.replace(f"{count} entries", f"{count + 1} entries"))
+                row = self.tree.AppendItem(item, "0 entries")
+                self.tree.SetItemData(row, CompoundTag)
+                self.tree.SetItemImage(row, self.image_map[CompoundTag])
+                self.tree.Expand(item)
             else:
-                data = tag_type()
-            if continues:
-                data = tag_type()
-                self.has_list_type = str(type(data)).split(".")[-1][:-2]
-                try:
-                    self.edit_dialog.Destroy()
-                except:
-                    pass
-                icon = self.image_list.GetBitmap(self.image_map[type(data)])
-                self.edit_dialog = SmallEditDialog(self, "Add", self.has_list_type, item, self.tree, icon,
-                                                   self.image_map)
-                style = self.edit_dialog.GetWindowStyle()
-                self.edit_dialog.SetWindowStyle(style | wx.FRAME_FLOAT_ON_PARENT)
-                self.edit_dialog.Show()
-
-        elif op_name == "copy":
-            self.copy_data = self.tree.SaveItemsToList(self.tree.GetFocusedItem())
-
-        elif op_name == "[paste]":
-
-            self.tree.InsertItemsFromList(self.copy_data, self.tree.GetFocusedItem())
+                self._open_dialog(item, "Add", tag_type)
+        elif action == "copy":
+            self.copy_data = self.tree.SaveItemsToList(item)
+        elif action == "paste":
+            self.tree.InsertItemsFromList(self.copy_data, item)
             self.tree.UnselectAll()
-
-        elif op_name == "edit_as":
-            try:
-                self.edit_dialog.Destroy()
-            except:
-                pass
-            item = self.tree.GetFocusedItem()
-            self.edit_dialog = SmallEditDialog(self, "Edit_As", "SNBT", item, self.tree, None,
-                                               self.image_map)
-            style = self.edit_dialog.GetWindowStyle()
-            self.edit_dialog.SetWindowStyle(style | wx.FRAME_FLOAT_ON_PARENT)
-            self.edit_dialog.Show()
-
-        elif op_name == "edit":
-            item = self.tree.GetFocusedItem()
-            try:
-                self.edit_dialog.Destroy()
-            except:
-                pass
-            if isinstance(self.tree.GetItemData(item), tuple):
-                name, data = self.tree.GetItemData(item)
-
-            else:
-                data = self.tree.GetItemData(item)
-
-            if isinstance(data, abc.ABCMeta):
-                datat = type(data())
-            else:
-                datat = type(data)
-
-            self.has_list_type = str(datat).split(".")[-1][:-2]
-            icon = self.image_list.GetBitmap(self.image_map[datat])
-            try:
-                self.edit_dialog.Destroy()
-            except:
-                pass
-            self.edit_dialog = SmallEditDialog(self, "Edit", self.has_list_type, item, self.tree, icon,
-                                               self.image_map)
-            style = self.edit_dialog.GetWindowStyle()
-            self.edit_dialog.SetWindowStyle(style | wx.FRAME_FLOAT_ON_PARENT)
-            self.edit_dialog.Show()
-
-        elif op_name == "delete":
-            selected_tag = self.tree.GetFocusedItem()
-            self.tree.Delete(selected_tag)
+        elif action == "edit_as":
+            self._open_dialog(item, "Edit_As")
+        elif action == "edit":
+            self._open_dialog(item, "Edit")
+        elif action == "delete":
+            self.tree.Delete(item)
 
     def _generate_menu(self, include_add_tag=False):
         menu = wx.Menu()
-        s_menu = wx.Menu()
-
-        path_list = [nbt_resources.path + "\\" + x + ".png" for x in dir(nbt_resources)]
-        menu_items = [
-            wx.MenuItem(menu, text="Edit", id=wx.ID_ANY),
-            wx.MenuItem(menu, text="Copy", id=wx.ID_ANY),
-            wx.MenuItem(menu, text="Edit_As SNBT", id=wx.ID_ANY),
-            wx.MenuItem(menu, text="Delete", id=wx.ID_ANY),
-        ]
-        if self.copy_data:
-            menu_items.insert(2, wx.MenuItem(menu, text="[Paste]", id=wx.ID_ANY))
-        sub_menu = [
-            wx.MenuItem(s_menu, text="Byte Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Short Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Int Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Long Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Float Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Double Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="String Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Compound Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="List Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Byte Array Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Long Array Tag", id=wx.ID_ANY),
-            wx.MenuItem(s_menu, text="Int Array Tag", id=wx.ID_ANY),
-        ]
-
-        sub_menu[0].SetBitmap(wx.Bitmap(path_list[1]))
-        sub_menu[1].SetBitmap(wx.Bitmap(path_list[8]))
-        sub_menu[2].SetBitmap(wx.Bitmap(path_list[5]))
-        sub_menu[3].SetBitmap(wx.Bitmap(path_list[7]))
-        sub_menu[4].SetBitmap(wx.Bitmap(path_list[4]))
-        sub_menu[5].SetBitmap(wx.Bitmap(path_list[3]))
-        sub_menu[6].SetBitmap(wx.Bitmap(path_list[9]))
-        sub_menu[7].SetBitmap(wx.Bitmap(path_list[2]))
-        sub_menu[8].SetBitmap(wx.Bitmap(path_list[6]))
-        sub_menu[9].SetBitmap(wx.Bitmap(path_list[0]))
-        sub_menu[10].SetBitmap(wx.Bitmap(path_list[0]))
-        sub_menu[11].SetBitmap(wx.Bitmap(path_list[0]))
-
+        additions = {}
         if include_add_tag:
-            selected_tag = self.tree.GetFocusedItem()
-            data_ = self.tree.GetItemData(selected_tag)
-            if isinstance(data_, tuple):
-                name, data = data_
-            else:
-                data = data_
-            if type(data) == abc.ABCMeta:
-                data = data()
-            next_d, c = self.tree.GetFirstChild(selected_tag)
-            if next_d.IsOk():
-                tag_type = self.tree.GetItemData(next_d)
-                if type(tag_type) == abc.ABCMeta:
-                    tag_type = tag_type()
-                cnt = self.tree.GetChildrenCount(selected_tag, 0)
-            else:
-                tag_type = None
-                cnt = 0
-
-            if isinstance(data, ListTag) and cnt > 0:
-
-                self.has_list_type = str(type(tag_type)).split(".")[-1][:-2]
-                for s_menu_item in sub_menu:
-                    has_tag = s_menu_item.GetItemLabel().replace(" ", "")
-                    if has_tag == self.has_list_type:
-                        s_menu.Append(s_menu_item)
-            else:
-                for s_menu_item in sub_menu:
-                    s_menu.Append(s_menu_item)
-
-            add_menu = wx.MenuItem(menu, text="Add Tag", id=wx.ID_ANY)
-            add_menu.SetSubMenu(s_menu)
-            menu_items.insert(0, add_menu)
-
-        for menu_item in menu_items:
-            menu.Append(menu_item)
-
-        op_map = {
-            item.GetId(): item.GetItemLabelText().split()[0].lower()
-            for item in menu_items
-        }
-        op_sm_map = {
-            item.GetId(): item.GetItemLabelText()
-            for item in sub_menu
-        }
-        icon_sm_map = {
-            item.GetId(): item.GetBitmap()
-            for item in sub_menu
-        }
-        menu.Bind(wx.EVT_MENU, lambda evt: self.popup_menu_handler(op_map, op_sm_map, icon_sm_map, evt))
-
+            item = self.tree.GetFocusedItem()
+            required = None
+            if self._tag_type(item) is ListTag and self.tree.ItemHasChildren(item):
+                required = self._tag_type(self.tree.GetFirstChild(item)[0])
+            submenu = wx.Menu()
+            for tag_type, label, resource in self._tag_options:
+                if required is None or required is tag_type:
+                    option = wx.MenuItem(submenu, wx.ID_ANY, label)
+                    option.SetBitmap(resource.bitmap())
+                    submenu.Append(option)
+                    additions[option.GetId()] = tag_type
+            menu.AppendSubMenu(submenu, "Add Tag")
+        choices = [("Edit", "edit"), ("Copy", "copy")]
+        if self.copy_data:
+            choices.append(("[Paste]", "paste"))
+        choices.extend([("Edit_As SNBT", "edit_as"), ("Delete", "delete")])
+        actions = {menu.Append(wx.ID_ANY, label).GetId(): action for label, action in choices}
+        menu.Bind(wx.EVT_MENU, lambda evt: self.popup_menu_handler(actions, additions, evt))
         return menu
 
     def OnBeginLeftDrag(self, event):
@@ -12791,7 +12527,6 @@ class Inventory(wx.Frame):
         self.canvas = canvas
         self.world = world
         self.platform = self.world.level_wrapper.platform
-        self.storage_key = CompoundTag()
         self.Freeze()
 
         self.font = wx.Font(
@@ -12809,20 +12544,14 @@ class Inventory(wx.Frame):
         self.SetSizer(self._sizer)
 
         self.top_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        self.side_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.bottom_sizer = wx.BoxSizer(wx.HORIZONTAL)
 
         self.items = wx.Choice(self, choices=[])
         self.items.Bind(wx.EVT_CHOICE, self.on_item_focus)
 
-        if self.world.level_wrapper.platform == "bedrock":
-            self._structlist = wx.Choice(self, choices=self._run_get_slist())
-            self._structlist.Bind(wx.EVT_CHOICE, self.onFocus)
-            self._structlist.SetSelection(0)
-        else:
-            self._structlist = wx.Choice(self, choices=[])
-            self._structlist.Bind(wx.EVT_CHOICE, self.onFocus)
-            self.java_setup()
+        self._structlist = wx.Choice(self, choices=self._players())
+        self._structlist.Bind(wx.EVT_CHOICE, self.onFocus)
+        if self._structlist.GetCount():
             self._structlist.SetSelection(0)
 
         player_label = wx.StaticText(self, label="Player:")
@@ -12895,8 +12624,7 @@ class Inventory(wx.Frame):
             self._content_pad,
         )
 
-        if self.world.level_wrapper.platform == "bedrock":
-            self.get_player_data()
+        self.get_player_data()
 
         self.SetMinSize(self.FromDIP(wx.Size(500, 350)))
 
@@ -12906,250 +12634,129 @@ class Inventory(wx.Frame):
         self.CentreOnParent()
         _clamp_window_to_display(self)
 
-    def on_item_focus(self, _):
-        selcted = self.items.GetStringSelection()
-        if self.world.level_wrapper.platform == "bedrock":
-            self.Freeze()
-            self._sizer.Detach(self.nbt_editor_instance)
-            self.nbt_editor_instance.Hide()
-            NBTEditor.close(self.nbt_editor_instance, None, self.GetParent())
-            if selcted == "Root":
-
-                self.nbt_editor_instance = NBTEditor(self, self.nbt_dic_list)
-            else:
-                self.nbt_editor_instance = NBTEditor(self, CompoundTag({selcted: self.nbt_dic_list[selcted]}))
-            self._sizer.Add(self.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self._content_pad)
-            self.Layout()
-            self.Thaw()
+    def on_item_focus(self, event):
+        category = self.items.GetStringSelection()
+        if category == "Root":
+            data = self.nbt_dic_list
         else:
-            self.Freeze()
-            self._sizer.Detach(self.nbt_editor_instance)
-            self.nbt_editor_instance.Hide()
-            NBTEditor.close(self.nbt_editor_instance, None, self.GetParent())
-            self.nbt_editor_instance = NBTEditor(self, CompoundTag({selcted: self.nbt_dic_list[selcted]}))
-            self._sizer.Add(self.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self._content_pad)
-            self.Layout()
-            self.Thaw()
+            data = CompoundTag()
+            if category in self.nbt_dic_list:
+                data[category] = self.nbt_dic_list[category]
+        self.nbt_editor_instance.show_data(data, expand_first=category == "Inventory" and event is None)
 
     def onFocus(self, evt):
-        if self.world.level_wrapper.platform == "bedrock":
-            setdata = self._structlist.GetString(self._structlist.GetSelection())
-            self.get_player_data()
-        else:
-            s_player = self._structlist.GetStringSelection()
-            if s_player == '~local_player':
-                path_to = self.world.level_wrapper.path + "/" + "level.dat"
-            else:
-                path_to = self.world.level_wrapper.path + "/PlayersData/" + s_player + ".dat"
-            with open(path_to, "rb") as dat:
-                self.data_nbt = load(dat, compressed=True, little_endian=False)
-                if s_player == '~local_player':
-                    for k, v in self.data_nbt['Data']['Player'].items():
-                        self.nbt_dic_list[k] = v
-                else:
-                    for k, v in self.data_items():
-                        self.nbt_dic_list[k] = v
-
-                self._sizer.Detach(self.nbt_editor_instance)
-                self.nbt_editor_instance.Hide()
-                NBTEditor.close(self.nbt_editor_instance, None, self.GetParent())
-                self.nbt_editor_instance = NBTEditor(self, CompoundTag({"Inventory": self.nbt_dic_list["Inventory"]}))
-                root = self.nbt_editor_instance.tree.GetRootItem()
-                first_c, c = self.nbt_editor_instance.tree.GetFirstChild(root)
-
-                self.nbt_editor_instance.tree.Expand(first_c)
-                self._sizer.Add(self.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self._content_pad)
-                self.Layout()
+        self.get_player_data()
 
     def update_player_data(self, new_data):
-        self_ = self.Parent.Parent
-        seleted_ = self_.items.GetStringSelection()
+        category = self.items.GetStringSelection()
+        if category == "Root":
+            self.nbt_dic_list = new_data
+        elif category in new_data:
+            self.nbt_dic_list[category] = new_data[category]
+        self.nbt_editor_instance.show_data(new_data, expand_first=True, keep_view=True)
 
-        save_expanded = []
-        f_root = self_.nbt_editor_instance.tree.GetRootItem()
+    def _java_player_path(self, player):
+        wrapper = self.world.level_wrapper
+        folder = Path(wrapper.path)
+        if player == '~local_player':
+            return folder / 'level.dat'
+        if wrapper.version >= 4786:
+            return folder / 'players' / 'data' / (player + '.dat')
+        return folder / 'playerdata' / (player + '.dat')
 
-        r_c = self_.nbt_editor_instance.tree.GetChildrenCount(f_root, 0)
+    def _players(self):
+        if self.platform == "bedrock":
+            return self._run_get_slist()
+        players = list(self.world.players.all_player_ids())
+        players.reverse()
+        return players
 
-        def get_full_path(child):
-            tree = self_.nbt_editor_instance.tree
-            index = 0
-            p_type = None
-            nbt_path_keys = []
-            if isinstance(tree.GetItemData(child), tuple):
-                name, data = tree.GetItemData(child)
-                nbt_path_keys.append(name)
-            sibl = tree.GetItemParent(child)
-            while sibl.IsOk():
-                if isinstance(tree.GetItemData(sibl), tuple):
-                    p_type = type(tree.GetItemData(sibl)[1])
-                else:
-                    p_type = tree.GetItemData(sibl)
-
-                if p_type == ListTag or p_type == CompoundTag:
-
-                    item_num = tree.GetChildrenCount(sibl, recursively=False)
-                    f_child, f_c = tree.GetFirstChild(sibl)
-                    f_item = child
-                    for c in range(item_num):
-                        if f_child == f_item:
-                            index = c
-                            break
-                        f_child, f_c = tree.GetNextChild(f_child, f_c)
-                    nbt_path_keys.append(index)
-                if isinstance(tree.GetItemData(sibl), tuple):
-                    nname, ddata = tree.GetItemData(sibl)
-                    nbt_path_keys.append(nname)
-                sibl = tree.GetItemParent(sibl)
-            nbt_path_keys.reverse()
-            return nbt_path_keys[1:]
-
-        def root_path(child):
-            tree = self_.nbt_editor_instance.tree
-            nbt_path_keys = []
-            if isinstance(tree.GetItemData(child), tuple):
-                name, data = tree.GetItemData(child)
-                nbt_path_keys.append(name)
-            sibl = tree.GetItemParent(child)
-            while sibl.IsOk():
-                if isinstance(tree.GetItemData(sibl), tuple):
-                    nname, ddata = tree.GetItemData(sibl)
-                    if ddata == ListTag:
-                        index = 0
-                        item_num = tree.GetChildrenCount(sibl, recursively=False)
-                        f_child, f_c = tree.GetFirstChild(sibl)
-                        f_item = child
-                        f_par = tree.GetItemParent(f_item)
-                        if len(nbt_path_keys) > 0:
-                            for xx in range(len(nbt_path_keys) - 1):
-                                f_par = tree.GetItemParent(f_par)
-                        else:
-                            f_par = child
-                        for c in range(item_num):
-                            if f_child == f_par:
-                                index = c
-                                nbt_path_keys.append(index)
-                            f_child, f_c = tree.GetNextChild(f_child, f_c)
-                    nbt_path_keys.append(nname)
-                sibl = tree.GetItemParent(sibl)
-            nbt_path_keys.reverse()
-            return nbt_path_keys[1:]
-
-        def recurtree(item):
-            if item.IsOk():
-                i_c = self_.nbt_editor_instance.tree.GetChildrenCount(item, recursively=True)
-                f_ic, cc_i = self_.nbt_editor_instance.tree.GetFirstChild(item)
-                for ci in range(i_c):
-                    if f_ic.IsOk():
-
-                        if self_.nbt_editor_instance.tree.IsExpanded(f_ic):
-                            save_expanded.append(copy.copy(root_path(f_ic)))
-                        if self_.nbt_editor_instance.tree.GetChildrenCount(f_ic) > 0:
-                            recurtree(f_ic)
-                    f_ic, cc_i = self_.nbt_editor_instance.tree.GetNextChild(f_ic, cc_i)
-
-        recurtree(f_root)
-        current_scr_h = self_.nbt_editor_instance.tree.GetScrollPos(orientation=wx.VERTICAL)
-
-        self_.Freeze()
-        self_._sizer.Detach(self_.nbt_editor_instance)
-
-        self_.nbt_editor_instance.Hide()
-        self_.nbt_dic_list[seleted_] = new_data
-        NBTEditor.close(self_.nbt_editor_instance, None, self_.GetParent())
-        self_.nbt_editor_instance = NBTEditor(self_, self_.nbt_dic_list[seleted_])
-        root = self_.nbt_editor_instance.tree.GetRootItem()
-        first_c, c = self_.nbt_editor_instance.tree.GetFirstChild(root)
-
-        def re_expand(item):
-            if item.IsOk():
-                i_c = self_.nbt_editor_instance.tree.GetChildrenCount(item)
-                f_ic, cc_i = self_.nbt_editor_instance.tree.GetFirstChild(item)
-
-                for ci in range(i_c):
-                    if f_ic.IsOk():
-
-                        if root_path(f_ic) in save_expanded:
-                            self_.nbt_editor_instance.tree.Expand(f_ic)
-                        if self_.nbt_editor_instance.tree.GetChildrenCount(f_ic) > 0:
-                            re_expand(f_ic)
-                    f_ic, cc_i = self_.nbt_editor_instance.tree.GetNextChild(f_ic, cc_i)
-
-        self_.nbt_editor_instance.tree.Expand(first_c)
-        re_expand(root)
-        self_._sizer.Add(self_.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self_._content_pad)
-        self_.nbt_editor_instance.tree.SetScrollPos(wx.VERTICAL, current_scr_h)
-        self_.Layout()
-        self_.Thaw()
-        self.Close()
+    def _bedrock_record(self, player):
+        raw = self.level_db.get(player.encode("utf-8")).replace(
+            b'\x08\n\x00StorageKey\x08\x00', b'\x07\n\x00StorageKey\x08\x00\x00\x00')
+        return load(raw, little_endian=True)
 
     def get_player_data(self):
-        setdata = self._structlist.GetStringSelection()
-        enS = setdata.encode("utf-8")
+        player = self._structlist.GetStringSelection()
+        self.items.Clear()
+        self.save_player_data_button.Disable()
+        self.nbt_dic_list = CompoundTag()
+        if not player:
+            self.nbt_editor_instance.show_data(self.nbt_dic_list)
+            return
         try:
-            player = self.level_db.get(enS).replace(b'\x08\n\x00StorageKey\x08\x00',
-                                                    b'\x07\n\x00StorageKey\x08\x00\x00\x00')
-            self.nbt_dic_list = load(player, little_endian=True)
-            self.items.SetItems(
-                ["Root", "EnderChestInventory", "Inventory", "PlayerLevel", "Armor", "Offhand", "Mainhand", "abilities",
-                 "ActiveEffects", "PlayerGameMode", "Attributes", "Pos", "Invulnerable", "Tags"])
-            self.items.SetSelection(2)
-
-            self.Freeze()
-            self._sizer.Detach(self.nbt_editor_instance)
-            self.nbt_editor_instance.Hide()
-            NBTEditor.close(self.nbt_editor_instance, None, self.GetParent())
-            self.nbt_editor_instance = NBTEditor(self, CompoundTag({"Inventory": self.nbt_dic_list["Inventory"]}))
-            root = self.nbt_editor_instance.tree.GetRootItem()
-            first_c, c = self.nbt_editor_instance.tree.GetFirstChild(root)
-
-            self.nbt_editor_instance.tree.Expand(first_c)
-            self._sizer.Add(self.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self._content_pad)
-            self.Layout()
-            self.Thaw()
-        except:
-            self.Onmsgbox("Could Not Load Player", "If the local player is missing, open the world in Minecraft to recreate the player record.")
+            if self.platform == "bedrock":
+                record = self._bedrock_record(player).compound
+                categories = ["Root", "EnderChestInventory", "Inventory", "PlayerLevel", "Armor", "Offhand",
+                              "Mainhand", "abilities", "ActiveEffects", "PlayerGameMode", "Attributes", "Pos",
+                              "Invulnerable", "Tags"]
+            else:
+                record = load(str(self._java_player_path(player)), compressed=True, little_endian=False).compound
+                if player == '~local_player':
+                    record = record['Data']['Player']
+                categories = ["EnderItems", "Inventory"]
+        except Exception as error:
+            self.nbt_editor_instance.show_data(self.nbt_dic_list)
+            self.Onmsgbox("Could Not Load Player", f"Could not read the selected player record.\n{error}")
+            return
+        self.nbt_dic_list = record
+        self.items.SetItems(categories)
+        self.items.SetStringSelection("Inventory")
+        self.on_item_focus(None)
+        self.save_player_data_button.Enable()
 
     def Onmsgbox(self, caption, message):
         wx.MessageBox(message, caption, wx.OK | wx.ICON_INFORMATION)
 
+    def _save_java_category(self, player, category, value):
+        path = self._java_player_path(player)
+        document = load(str(path), compressed=True, little_endian=False)
+        record = document.compound
+        if player == '~local_player':
+            record = record['Data']['Player']
+        record[category] = value
+        output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        try:
+            with output:
+                output.write(document.save_to(compressed=True, little_endian=False))
+            os.replace(output.name, path)
+        finally:
+            Path(output.name).unlink(missing_ok=True)
+        if player == '~local_player':
+            self.world.level_wrapper.root_tag.compound['Data']['Player'][category] = copy.deepcopy(value)
+
     def save_player_data(self, _):
-        new_data = NBTEditor.build_to(self.nbt_editor_instance, _)
-        if self.world.level_wrapper.platform == "bedrock":
-            theKey = self._structlist.GetStringSelection().encode("utf-8")
-            if self.items.GetStringSelection() == "Root":
-                self.nbt_dic_list = new_data
+        player = self._structlist.GetStringSelection()
+        category = self.items.GetStringSelection()
+        if not player or not category:
+            return
+        try:
+            data = self.nbt_editor_instance.build_to(None)
+            if category != "Root" and category not in data:
+                self.Onmsgbox("Missing Data", f"The current tree has no {category} tag. No player data was saved.")
+                return
+            if self.platform == "bedrock":
+                current = self._bedrock_record(player)
+                if category == "Root":
+                    current = NamedTag(data, current.name)
+                else:
+                    current.compound[category] = data[category]
+                raw = current.save_to(compressed=False, little_endian=True).replace(
+                    b'\x07\n\x00StorageKey\x08\x00\x00\x00', b'\x08\n\x00StorageKey\x08\x00')
+                self.level_db.put(player.encode("utf-8"), raw)
+                self.nbt_dic_list = current.compound
             else:
-                selcted = self.items.GetStringSelection()
-                self.nbt_dic_list[selcted] = new_data[self.items.GetStringSelection()]
-            try:
-                rawdata = self.nbt_dic_list.save_to(compressed=False, little_endian=True) \
-                    .replace(b'\x07\n\x00StorageKey\x08\x00\x00\x00', b'\x08\n\x00StorageKey\x08\x00')
-                self.level_db.put(theKey, rawdata)
-                self.Onmsgbox("Saved", f"Player data was saved.")
-            except Exception as e:
-                self.Onmsgbox("Error", f"Something went wrong: {e}")
-
-        else:
-            data = new_data[self.items.GetStringSelection()].to_snbt()
-            selection = self.items.GetStringSelection()
-            s_player = self._structlist.GetStringSelection()
-            if s_player == '~local_player':
-                self.data_nbt['Data']['Player'][selection] = from_snbt(data)
-            else:
-                self.data_nbt[selection] = from_snbt(data)
-
-            nbt_file = self.data_save_to(compressed=True, little_endian=False)
-
-            if s_player == '~local_player':
-                path_to = self.world.level_wrapper.path + "/" + "level.dat"
-            else:
-                path_to = self.world.level_wrapper.path + "/PlayersData/" + s_player + ".dat"
-            with open(path_to, "wb") as dat:
-                dat.write(nbt_file)
-            self.Onmsgbox("Saved", f"Player data was saved.")
+                self._save_java_category(player, category, data[category])
+                self.nbt_dic_list[category] = data[category]
+        except Exception as error:
+            self.Onmsgbox("Error", f"Could not save the player data.\n{error}")
+            return
+        self.Onmsgbox("Saved", "Player data was saved.")
 
     def export_snbt(self, _):
-        data = self.nbt_editor_instance.build_to(_, "raw")
+        data = self.nbt_editor_instance.read_for_save("Could Not Save File")
+        if data is None:
+            return
         with wx.FileDialog(self, "Save NBT file", wildcard="NBT files (*.NBT)|*.NBT",
                            style=wx.FD_SAVE) as fileDialog:
             if fileDialog.ShowModal() == wx.ID_CANCEL:
@@ -13166,14 +12773,7 @@ class Inventory(wx.Frame):
             else:
                 pathname = fileDialog.GetPath()
         data = load(pathname, little_endian=True, compressed=False).compound
-        self.Freeze()
-        self._sizer.Detach(self.nbt_editor_instance)
-        self.nbt_editor_instance.Hide()
-        NBTEditor.close(self.nbt_editor_instance, None, self.GetParent())
-        self.nbt_editor_instance = NBTEditor(self, data)
-        self._sizer.Add(self.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self._content_pad)
-        self.Layout()
-        self.Thaw()
+        self.nbt_editor_instance.show_data(data)
 
     def remove_player(self, _):
         selected_player = self._structlist.GetStringSelection()
@@ -13199,79 +12799,22 @@ class Inventory(wx.Frame):
         if platform == "bedrock":
             self.level_db.delete(selected_player.encode("utf-8"))
         else:
-            path_to = self.world.level_wrapper.path + "/PlayersData/" + selected_player + ".dat"
-            os.remove(path_to)
+            self._java_player_path(selected_player).unlink()
 
-        if platform == "bedrock":
-            self._structlist.SetItems(self._run_get_slist())
-            if self._structlist.GetCount():
-                self._structlist.SetSelection(0)
-        else:
-            remaining = [p for p in self.world.players.all_player_ids()
-                         if p != selected_player]
-            remaining.reverse()
-            self._structlist.SetItems(remaining)
-            if remaining:
-                self._structlist.SetSelection(0)
+        remaining = [name for name in self._players() if name != selected_player]
+        self._structlist.SetItems(remaining)
+        if remaining:
+            self._structlist.SetSelection(0)
+        self.get_player_data()
         wx.MessageBox(
-            f"Player {selected_player!r} was removed.\n"
-            "Reopen Inventory Editor to refresh the displayed data. "
-            "Minecraft may regenerate player data when the player rejoins.",
+            f"Player {selected_player!r} was removed. Minecraft may regenerate player data when the player rejoins.",
             "Player Removed", wx.OK | wx.ICON_INFORMATION, self)
 
     def _run_get_slist(self):
-        l = []
-        l.append(b'~local_player')
-        for k, v in self.level_db.iterate(start=b'player_server_',
-                                          end=b'player_server_\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'):
-            l.append(k)
-        return l
-
-    def setup_data(self):
-        self.nbt_dic_list = collections.defaultdict()
-        self.data_nbt = CompoundTag()
-        if self.world.level_wrapper.platform == "bedrock":
-            self.get_player_data()
-            self._structlist.SetForegroundColour((0, 255, 0))
-            self._structlist.SetBackgroundColour((0, 0, 0))
-        else:
-            s_player = self._structlist.GetStringSelection()
-            if s_player == '~local_player':
-                path_to = self.world.level_wrapper.path + "/" + "level.dat"
-            else:
-                path_to = self.world.level_wrapper.path + "/PlayersData/" + s_player + ".dat"
-            with open(path_to, "rb") as dat:
-                self.data_nbt = load(dat, compressed=True, little_endian=False)
-                if s_player == '~local_player':
-                    for k, v in self.data_nbt['Data']['Player'].items():
-                        self.nbt_dic_list[k] = v
-                else:
-                    for k, v in self.data_items():
-                        self.nbt_dic_list[k] = v
-                self.items.SetItems(["EnderItems", "Inventory"])
-                self.items.SetSelection(1)
-                self.Freeze()
-                self._sizer.Detach(self.nbt_editor_instance)
-                self.nbt_editor_instance.Hide()
-                NBTEditor.close(self.nbt_editor_instance, None, self.GetParent())
-                self.nbt_editor_instance = NBTEditor(self,
-                                                     CompoundTag({"Inventory": self.nbt_dic_list["Inventory"]}))
-                root = self.nbt_editor_instance.tree.GetRootItem()
-                first_c, c = self.nbt_editor_instance.tree.GetFirstChild(root)
-
-                self.nbt_editor_instance.tree.Expand(first_c)
-                self._sizer.Add(self.nbt_editor_instance, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self._content_pad)
-                self.Layout()
-                self.Thaw()
-
-    def java_setup(self):
-        players = []
-        for p in self.world.players.all_player_ids():
-            players.append(p)
-        players.reverse()
-        self._structlist.SetItems(players)
-        self._structlist.SetSelection(0)
-        self.setup_data()
+        players = ['~local_player']
+        for key, _ in self.level_db.iterate(start=b'player_server_', end=b'player_server_\xff'):
+            players.append(key.decode('utf-8'))
+        return players
 
     @property
     def level_db(self):
@@ -13288,19 +12831,15 @@ class RandomFiller(wx.Frame):
                                                   wx.SYSTEM_MENU | wx.CAPTION | wx.CLOSE_BOX | wx.CLIP_CHILDREN |
                                                   wx.FRAME_FLOAT_ON_PARENT),
                                            title="Random Filler")
-        self.parent = parent
         self.canvas = canvas
         self.world = world
-        self.platform = self.world.level_wrapper.platform
         self.font = wx.Font(13, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
         self.SetForegroundColour((0, 255, 0))
         self.SetBackgroundColour((0, 0, 0))
         self.SetFont(self.font)
         pad = self.FromDIP(6)
         self.SetMinClientSize(self.FromDIP(wx.Size(540, 310)))
-        self.toggle = True
         self.Freeze()
-        self.arr = {}
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer)
         self.saveload = wx.BoxSizer(wx.HORIZONTAL)
@@ -13334,213 +12873,189 @@ class RandomFiller(wx.Frame):
         self._sizer.Add(lists, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, pad)
 
         self.SetClientSize(self.FromDIP(wx.Size(640, 380)))
-        self.toggle_count = 0
+        self.window = None
         self.Layout()
         self.Thaw()
 
-    def set_block(self, event, data, toggle):
-        x, y, z = self.canvas.selection.selection_group.min
-        block, enty = self.world.get_version_block(x, y, z, self.canvas.dimension,
-                                                   (self.world.level_wrapper.platform,
-                                                    self.world.level_wrapper.version))
+    def _show_block(self, block):
+        self.block_prop.SetValue(f"{block.namespaced_name}||{CompoundTag(block.properties).to_snbt()}")
 
-        the_snbt = f"{block.namespaced_name}" \
-                   f"\n{CompoundTag(block.properties).to_snbt(1)}"
-        try:
-            e_block_u = self.world.get_block(x, y, z, self.canvas.dimension).extra_blocks[0]
-            pf, vb = self.world.level_wrapper.platform, self.world.level_wrapper.version
+    def _selection_changed(self, event):
+        event.Skip()
+        selection = self.canvas.selection.selection_group
+        if not self.window or not selection.selection_boxes:
+            return
+        wrapper = self.world.level_wrapper
+        block, _ = self.world.get_version_block(*selection.min, self.canvas.dimension,
+                                                (wrapper.platform, wrapper.version))
+        self._block_define.block = block
+        self._show_block(block)
 
-            e_block = self.world.translation_manager.get_version(pf, vb).block.from_universal(e_block_u)[0]
-
-            the_extra_snbt = f"\n<Extra_Block>\n{e_block.namespaced_name}\n" \
-                             f"{CompoundTag(e_block.properties).to_snbt(1)}"
-
-            the_snbt += f"{the_extra_snbt}"
-        except:
-            the_e = f"\n<Extra_Block>" \
-                    f"\nNone"
-            the_snbt += f"{the_e}"
-        self.block_prop.SetValue(the_snbt)
-        data.block = block
-
-    def get_block(self, event, data, toggle):
-        the_snbt = f"{data.block.namespaced_name}" \
-                   f"||{CompoundTag(data.properties).to_snbt()}"
-        self.block_prop.SetValue(the_snbt)
+    def _picker_closed(self, event):
+        if self.window is not None and event.GetId() == self._picker_id:
+            if self.canvas:
+                self.canvas.Unbind(EVT_SELECTION_CHANGE, handler=self._selection_changed)
+            self.window = None
+        event.Skip()
 
     def block_list(self, _):
-        self.window = wx.Frame(self.parent, title="Add Blocks", size=(550, 570),
+        if self.window:
+            self.window.Raise()
+            return
+        self.window = wx.Frame(self, title="Add Blocks", size=(550, 570),
                                style=_float_on_parent_style())
         self.window.Centre()
-        self.w_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        self.window.SetSizer(self.w_sizer)
-        if True:
-            self.chosen_platform = self.world.level_wrapper.platform
-            self.chosen_name_space = "minecraft"
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self.window.SetSizer(row)
         self._block_define = BlockDefine(
-            self.window,
-            self.world.translation_manager,
-            wx.VERTICAL,
-            force_blockstate=False,
-            namespace=self.chosen_name_space,
-            *([self.chosen_platform]),
-
-            show_pick_block=False
+            self.window, self.world.translation_manager, wx.VERTICAL,
+            platform=self.world.level_wrapper.platform, force_blockstate=False,
+            namespace="minecraft", show_pick_block=False
         )
-
-        self._block_define.Bind(EVT_PROPERTIES_CHANGE, lambda event: self.get_block(event, self._block_define, True))
-
-        self.canvas.Bind(EVT_SELECTION_CHANGE, lambda event: self.set_block(event, self._block_define, False))
         self.block_prop = wx.TextCtrl(
             self.window, style=wx.TE_MULTILINE | wx.TE_BESTWRAP, size=(300, 520)
         )
+        self._block_define.Bind(EVT_PROPERTIES_CHANGE, lambda event: self._show_block(self._block_define.block))
+        self.canvas.Bind(EVT_SELECTION_CHANGE, self._selection_changed)
+        self._picker_id = self.window.GetId()
+        self.window.Bind(wx.EVT_CLOSE, self._picker_closed)
+        self.window.Bind(wx.EVT_WINDOW_DESTROY, self._picker_closed)
 
-        self.copy_to_replace_button = wx.Button(self.window, label="Add Replace")
-        self.copy_to_replace_button.Bind(wx.EVT_BUTTON, self.copy_to_replace)
+        buttons = wx.GridSizer(1, 2, 0, 0)
+        for label, editor in (("Add Replace", self.replace_list_txt), ("Add Keep", self.keep_list_txt)):
+            button = wx.Button(self.window, label=label)
+            button.Bind(wx.EVT_BUTTON, lambda event, target=editor: self._append_block(target))
+            buttons.Add(button, 0, wx.LEFT, 20)
 
-        self.copy_to_keep_button = wx.Button(self.window, label="Add Keep")
-        self.copy_to_keep_button.Bind(wx.EVT_BUTTON, self.copy_to_keep)
+        right = wx.BoxSizer(wx.VERTICAL)
+        right.Add(buttons)
+        right.Add(self.block_prop)
 
-        self.grid_top_ew = wx.GridSizer(1, 2, 0, 0)
-        self.grid_top_ew.Add(self.copy_to_replace_button, 0, wx.LEFT, 20)
-        self.grid_top_ew.Add(self.copy_to_keep_button, 0, wx.LEFT, 20)
-
-        self.grid_box_pop = wx.BoxSizer(wx.VERTICAL)
-
-        self.grid_box_pop.Add(self.grid_top_ew)
-
-        self.grid_box_pop.Add(self.block_prop)
-
-        self.grid_left = wx.GridSizer(2, 1, -470, 0)
-
-        self.grid_left.Add(self._block_define)
-        self.w_sizer.Add(self.grid_left)
-        self.w_sizer.Add(self.grid_box_pop)
+        left = wx.GridSizer(2, 1, -470, 0)
+        left.Add(self._block_define)
+        row.Add(left)
+        row.Add(right)
         self._block_define.Fit()
         self._block_define.Layout()
-        self.grid_box_pop.Layout()
+        right.Layout()
 
-        self.window.Bind(wx.EVT_CLOSE, lambda event: self.OnClose(event))
-        self.window.Enable()
+        self.window.Show()
 
-        self.window.Show(True)
+    def _append_block(self, editor):
+        text = self.block_prop.GetValue().strip()
+        if text:
+            prefix = "\n" if editor.GetLineLength(editor.GetNumberOfLines() - 1) else ""
+            editor.AppendText(prefix + text + "\n")
 
-    def copy_find_select(self, _):
-        self.textSearch.SetValue(self._block_define.block_name + " ")
-
-    def copy_to_replace(self, _):
-        self.replace_list_txt.SetValue(self.replace_list_txt.GetValue() +
-                                       self.block_prop.GetValue() + '\n')
-
-    def copy_to_keep(self, _):
-        self.keep_list_txt.SetValue(self.keep_list_txt.GetValue() +
-                                    self.block_prop.GetValue() + '\n')
-
-    def OnClose(self, event):
-        self.canvas.Unbind(EVT_SELECTION_CHANGE)
-        self.window.Show(False)
-
-    def block(self, block):
-        self._picker.set_namespace(block.namespace)
-        self._picker.set_name(block.base_name)
-        self._update_properties()
-        self.properties = block.properties
-
-    def bind_events(self):
-        super().bind_events()
-        self._selection.bind_events()
-        self._selection.enable()
-
-    def enable(self):
-        self._selection = BlockSelectionBehaviour(self.canvas)
-        self._selection.enable()
+    @staticmethod
+    def _read_blocks(text, label):
+        blocks = []
+        for number, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                name, properties = line.split("||", 1)
+                namespace, block = name.strip().split(":")
+                if not namespace or not block or any(char.isspace() for char in name.strip()):
+                    raise ValueError
+                if not properties.rstrip().endswith("}"):
+                    raise ValueError
+                tags, = from_snbt(f"[{properties}]")
+                if not isinstance(tags, CompoundTag) or not all(
+                        isinstance(value, (ByteTag, ShortTag, IntTag, LongTag, StringTag)) for value in tags.values()):
+                    raise ValueError
+                blocks.append(Block(namespace, block, dict(tags)))
+            except (ValueError, TypeError, OverflowError, SNBTParseError) as error:
+                raise ValueError(
+                    f"Check line {number} in the {label} list. Use Select Blocks or enter one block "
+                    "per line, such as minecraft:stone||{}."
+                ) from error
+        return blocks
 
     def _apply_changes(self, _):
-        self.canvas.run_operation(self._run_job)
+        try:
+            choices = self._read_blocks(self.replace_list_txt.GetValue(), "Replace")
+            if not choices:
+                raise ValueError("Use Select Blocks to add at least one block to the Replace list.")
+            keep = set(self._read_blocks(self.keep_list_txt.GetValue(), "Keep"))
+        except ValueError as error:
+            wx.MessageBox(str(error), "Random Filler", wx.OK | wx.ICON_WARNING, self)
+            return
+        replace = self.replace.GetValue()
+        self.canvas.run_operation(lambda: self._run_job(choices, keep, replace))
 
-    def _run_job(self):
+    @staticmethod
+    def _replacement_map(sources, choices):
+        targets = {}
+        for source, target in reversed(list(zip(sources, choices))):
+            if "minecraft:air" not in str(source):
+                targets[source] = targets.get(target, target)
+        return targets
+
+    def _run_job(self, choices, keep, replace):
         import random
-        platform = self.world.level_wrapper.platform
-        version = self.world.level_wrapper.version
 
-        blocks = []
-        rep_blocks = []
-        keep_blocks = []
-        keep = self.keep_list_txt.GetValue()
-        data_keep = keep.split("\n")
-        for c in range(0, len(data_keep)):
-            if "||" not in data_keep[c]:
-                break
-            blks, props = data_keep[c].split("||")
-            blk_space, blk_name = blks.split(":")
+        wrapper = self.world.level_wrapper
+        version = (wrapper.platform, wrapper.version)
+        dimension = self.canvas.dimension
+        translator = self.world.translation_manager.get_version(*version).block
+        positions = list(self.canvas.selection.selection_group.blocks)
+        translated = {}
+        destinations = {}
 
-            blk = Block(blk_space, blk_name, dict(from_snbt(props)))
-            keep_blocks.append(blk)
+        def read(position):
+            block = self.world.get_block(*position, dimension)
+            if block not in translated:
+                translated[block] = translator.from_universal(block)[0]
+            return block
 
-        if not self.replace.GetValue():
-            data = self.replace_list_txt.GetValue()
-            data = data.split("\n")
+        def place(position, block, current, target):
+            if current in keep or current == target:
+                return
+            if target not in destinations:
+                destinations[target] = translator.to_universal(target)[0]
+            if block != destinations[target]:
+                self.world.set_version_block(*position, dimension, version, target, None)
 
-            for c in range(0, len(data)):
-                if "||" not in data[c]:
-                    break
-                blks, props = data[c].split("||")
-                blk_space, blk_name = blks.split(":")
-
-                blk = Block(blk_space, blk_name, dict(from_snbt(props)))
-                blocks.append(blk)
-
-            selection = [x for x in self.canvas.selection.selection_group.blocks]
-            random.shuffle(selection)
-            random.shuffle(blocks)
-            rng_inx = 0
-
-        if self.replace.GetValue():
-            data = self.replace_list_txt.GetValue()
-            data = data.split("\n")
-            for c in range(0, len(data)):
-                if "||" not in data[c]:
-                    break
-                blks, props = data[c].split("||")
-                blk_space, blk_name = blks.split(":")
-
-                blk = Block(blk_space, blk_name, dict(from_snbt(props)))
-                rep_blocks.append(blk)
-            random.shuffle(rep_blocks)
-            pf, vb = self.world.level_wrapper.platform, self.world.level_wrapper.version
-            locate = [l for l in self.canvas.selection.selection_group.blocks]
-            blocks_in = [self.world.translation_manager.get_version(pf, vb).block.from_universal(
-                self.world.get_block(b[0], b[1], b[2], self.canvas.dimension))[0]
-                         for b in locate]
-            single_blocks = list(dict.fromkeys(blocks_in))
-            random.shuffle(single_blocks)
-            for inx, b in enumerate(single_blocks):
-                if inx == len(rep_blocks):
-                    break
-                if "minecraft:air" not in str(b):
-                    for i, blk in enumerate(blocks_in):
-                        if b == blk:
-                            blocks_in[i] = rep_blocks[inx]
-
-            for (x, y, z), b in zip(locate, blocks_in):
-                current_b = self.world.translation_manager.get_version(platform, version).block.from_universal(
-                    self.world.get_block(x, y, z, self.canvas.dimension))
-                if current_b[0] not in keep_blocks:
-                    print(current_b, keep_blocks, current_b not in keep_blocks)
-                    self.world.set_version_block(x, y, z, self.canvas.dimension, (platform, version), b,
-                                                 None)
+        if replace:
+            random.shuffle(choices)
+            originals = [read(position) for position in positions]
+            sources = list(dict.fromkeys(translated.values()))
+            random.shuffle(sources)
+            targets = self._replacement_map(sources, choices)
+            for position, block in zip(positions, originals):
+                current = translated[block]
+                if current in targets:
+                    place(position, block, current, targets[current])
         else:
-            for s in range(0, len(selection), len(blocks)):
-                for b in range(len(blocks)):
-                    if rng_inx > len(selection) - 1:
-                        break
-                    x, y, z = selection[rng_inx][0], selection[rng_inx][1], selection[rng_inx][2]
-                    rng_inx += 1
-                    current_b = (self.world.translation_manager.get_version(platform, version).
-                                 block.from_universal(self.world.get_block(x, y, z, self.canvas.dimension)))
-                    if current_b[0] not in keep_blocks:
-                        self.world.set_version_block(x, y, z, self.canvas.dimension, (platform, version), blocks[b],
-                                                     None)
+            random.shuffle(positions)
+            random.shuffle(choices)
+            for index, position in enumerate(positions):
+                block = read(position)
+                place(position, block, translated[block], choices[index % len(choices)])
+
+def _selection_move_buttons(parent, size, get_step=None):
+    def move(direction, event):
+        selection = parent.canvas.selection
+        boxes = selection.selection_group.selection_boxes
+        if not boxes and direction == (0, 0, 1):
+            return
+        step = get_step() if get_step else 1
+        dx, dy, dz = (value * step for value in direction)
+        selection.set_selection_group(SelectionGroup(
+            SelectionBox((box.min_x + dx, box.min_y + dy, box.min_z + dz),
+                         (box.max_x + dx, box.max_y + dy, box.max_z + dz))
+            for box in boxes
+        ))
+
+    buttons = []
+    for label, direction in (("Up", (0, 1, 0)), ("Down", (0, -1, 0)),
+                             ("East", (1, 0, 0)), ("West", (-1, 0, 0)),
+                             ("North", (0, 0, -1)), ("South", (0, 0, 1))):
+        button = wx.Button(parent, label=label, size=size)
+        button.Bind(wx.EVT_BUTTON, functools.partial(move, direction))
+        buttons.append(button)
+    return buttons
 
 class ShapePainter(wx.Frame):
     def __init__(self, parent, canvas, world, *args, **kw):
@@ -13560,8 +13075,6 @@ class ShapePainter(wx.Frame):
         pad = self.FromDIP(6)
         self.SetMinClientSize(self.FromDIP(wx.Size(520, 590)))
         self.Freeze()
-        self._is_enabled = True
-        self._moving = True
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer)
 
@@ -13590,18 +13103,9 @@ class ShapePainter(wx.Frame):
         self._sizer.Add(self.move_boxs_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, pad)
         self._sizer.Add(self._block_define, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, pad)
 
-        self._up = wx.Button(self, label="Up", size=(36, 35))
-        self._up.Bind(wx.EVT_BUTTON, self._boxUp('m'))
-        self._down = wx.Button(self, label="Down", size=(36, 35))
-        self._down.Bind(wx.EVT_BUTTON, self._boxDown('m'))
-        self._east = wx.Button(self, label="East", size=(36, 35))
-        self._east.Bind(wx.EVT_BUTTON, self._boxEast('m'))
-        self._west = wx.Button(self, label="West", size=(36, 35))
-        self._west.Bind(wx.EVT_BUTTON, self._boxWest('m'))
-        self._north = wx.Button(self, label="North", size=(36, 35))
-        self._north.Bind(wx.EVT_BUTTON, self._boxNorth('m'))
-        self._south = wx.Button(self, label="South", size=(36, 35))
-        self._south.Bind(wx.EVT_BUTTON, self._boxSouth('m'))
+        self._up, self._down, self._east, self._west, self._north, self._south = _selection_move_buttons(
+            self, (36, 35)
+        )
 
         brush_option = ["Circle", "Diamond", "Square", "Pyramid Up", "Pyramid Down", 'Dome', "bowl", 'walls', "tunnel"]
 
@@ -13648,17 +13152,11 @@ class ShapePainter(wx.Frame):
         self._sizer.Hide(self.move_boxs_sizer, recursive=True)
 
         self._pause_pointer = True
-        self.location_current = []
-        self.location_last = [0]
+        self.location_current = ()
+        self.point_evt = ()
+        self.location_last = ()
+        self._brush_settings = None
         self._block_define.Fit()
-        self.click = False
-        self.toggle = False
-        self.point_evt = []
-        self.location_last = self.point_evt
-        self.no_need_to_wait = True
-        self.event_cnt = 0
-        self.v1, self.v2, self.v3, self.v4, self.v5 = '', 0, 0, 0, 0
-        self.sg = SelectionGroup
         self.current_point = ()
         self.Bind(wx.EVT_CLOSE, self.on_close)
         self.bind_events()
@@ -13687,241 +13185,108 @@ class ShapePainter(wx.Frame):
             self._refresh_brush_from_controls()
 
     def _refresh_brush_from_controls(self):
-        if not self._pause_pointer or not (self._is_enabled or self.click):
-            return
-        if len(self.point_evt) != 3:
-            return
-        values = (self.options.GetSelection(), self.int_size.GetValue(),
-                  self.int_x.GetValue(), self.int_y.GetValue(), self.int_z.GetValue())
-        if values == (self.v1, self.v2, self.v3, self.v4, self.v5):
-            return
-        self.v1, self.v2, self.v3, self.v4, self.v5 = values
-        self.location_last = tuple(self.point_evt)
-        self.sg = SelectionGroup(self.cusotome_brush(*self.location_last))
-        self.canvas.selection.set_selection_group(self.sg.merge_boxes())
+        if self._pause_pointer and self.point_evt:
+            self._preview_brush(self.point_evt)
 
-    def cusotome_brush(self, mx, my, mz):
-        xx = (mx + mx + 1) >> 1
-        yy = (my + 1 + my + 2) >> 1
-        zz = (mz + mz + 1) >> 1
-        size = self.int_size.GetValue()
-        area = {}
-        if self.options.GetSelection() == 0:
-            diff = size - 1
-            o_size = size ** 2
-            inner_size = diff ** 2
-        elif self.options.GetSelection() == 1:
-            diff = size - 1
-            o_size = size
-            inner_size = diff
+    def _read_brush_settings(self):
+        return (self.options.GetSelection(), self.int_size.GetValue(),
+                self.int_x.GetValue(), self.int_y.GetValue(), self.int_z.GetValue())
 
-        if self.options.GetSelection() < 2:
-            for y in range(self.int_y.GetValue() + 1):
-                if self.options.GetSelection() == 0:
-                    yyy = y ** 2 - 1
-                elif self.options.GetSelection() == 1:
-                    yyy = y
-                for z in range(self.int_z.GetValue() + 1):
-                    if self.options.GetSelection() == 0:
-                        zzz = z ** 2 - 1
-                    elif self.options.GetSelection() == 1:
-                        zzz = z
-                    for x in range(self.int_x.GetValue() + 1):
-                        if self.options.GetSelection() == 0:
-                            xxx = x ** 2 - 1
-                        elif self.options.GetSelection() == 1:
-                            xxx = x
-                        sel_box = None
-                        overall = yyy + xxx + zzz
+    def _preview_brush(self, point):
+        settings = self._read_brush_settings()
+        selection = self.canvas.selection
+        if settings != self._brush_settings:
+            boxes = self.cusotome_brush(*point, settings=settings)
+            selection.set_selection_group(SelectionGroup(boxes).merge_boxes())
+            self._brush_settings = settings
+        elif point != self.location_last:
+            dx, dy, dz = (now - old for now, old in zip(point, self.location_last))
+            selection.set_selection_corners(
+                ((x + dx, y + dy, z + dz), (xx + dx, yy + dy, zz + dz))
+                for (x, y, z), (xx, yy, zz) in (box.points for box in selection.selection_group)
+            )
+        self.location_last = point
 
-                        if overall >= inner_size:
-                            if overall <= o_size:
-                                sel_box = "Yes"
-
-                        if sel_box is not None:
-                            area[(xx - x, yy + y, zz - z)] = sel_box
-                            area[(xx - x, yy - y, zz + z)] = sel_box
-                            area[(xx - x, yy - y, zz - z)] = sel_box
-                            area[(xx + x, yy + y, zz + z)] = sel_box
-                            area[(xx + x, yy + y, zz - z)] = sel_box
-                            area[(xx + x, yy - y, zz + z)] = sel_box
-                            area[(xx + x, yy - y, zz - z)] = sel_box
-                            area[(xx - x, yy + y, zz + z)] = sel_box
-
-            for (x, y, z), sel_box in area.items():
-                if sel_box:
-                    yield SelectionBox((x - 1, y - 1, z - 1), (x, y, z))
-
-        elif self.options.GetSelection() == 2:
-            xx = (xx + xx + 1) >> 1
-            yy = (yy + 1 + yy + 2) >> 1
-            zz = (zz + zz + 1) >> 1
-            size = self.int_size.GetValue()
-            diff = size - 1
-            area = {}
-            o_size = size
-            inner_size = diff
-            for y in range(self.int_y.GetValue() + 1):
-                yyy = y
-                for z in range(self.int_z.GetValue() + 1):
-                    zzz = z
-                    for x in range(self.int_x.GetValue() + 1):
-                        xxx = x
-                        sel_box = None
-                        overall = yyy + xxx + zzz
-                        if yyy > inner_size:
-                            sel_box = "Yes"
-                        if zzz > inner_size:
-                            sel_box = "Yes"
-                        if xxx > inner_size:
-                            sel_box = "Yes"
-
-                        if sel_box is not None:
-                            area[(xx - x, yy + y, zz - z)] = sel_box
-                            area[(xx - x, yy - y, zz + z)] = sel_box
-                            area[(xx - x, yy - y, zz - z)] = sel_box
-                            area[(xx + x, yy + y, zz + z)] = sel_box
-                            area[(xx + x, yy + y, zz - z)] = sel_box
-                            area[(xx + x, yy - y, zz + z)] = sel_box
-                            area[(xx + x, yy - y, zz - z)] = sel_box
-                            area[(xx - x, yy + y, zz + z)] = sel_box
-            for (x, y, z), sel_box in area.items():
-                if sel_box:
-                    yield SelectionBox((x - 1, y - 1, z - 1), (x, y, z))
-        elif self.options.GetSelection() == 3:
-            x, y, z = self.location_last
-            sg = []
-
-            for i in range(size):
-                for j in range(-size // 2 + i, size // 2 - i + 1):
-                    for k in range(-size // 2 + i, size // 2 - i + 1):
-                        if (x + j) in range(x - size // 2, x + size // 2 + 1) and (z + k) in range(z - size // 2,
-                                                                                                   z + size // 2 + 1):
-                            sg.append(
-                                ((x + j, y - size + i + 1, z + k), ((x + j) + 1, (y - size + i + 2), (z + k) + 1)))
-
-            for s in sg:
-                yield SelectionBox(s[0], s[1])
-        elif self.options.GetSelection() == 4:
-            x, y, z = self.location_last
-            sg = []
-
-            for i in range(size):
-                for j in range(-size // 2 + i, size // 2 - i + 1):
-                    for k in range(-size // 2 + i, size // 2 - i + 1):
-                        if (x + j) in range(x - size // 2, x + size // 2 + 1) and (z + k) in range(z - size // 2,
-                                                                                                   z + size // 2 + 1):
-                            sg.append(((x + j, y + size - i - 1, z + k), ((x + j) + 1, (y + size - i), (z + k) + 1)))
-
-            for s in sg:
-                yield SelectionBox(s[0], s[1])
-        elif self.options.GetSelection() == 5:
-            circle_size = self.int_size.GetValue()
-            radius = circle_size // 2
-            xx, yy, zz = self.location_last
-
-            for x in range(xx - radius, xx + radius + 1):
-                for y in range(yy, yy + radius + 1):
-                    for z in range(zz - radius, zz + radius + 1):
-
-                        distance_squared = (x - xx) ** 2 + (y - yy) ** 2 + (z - zz) ** 2
-                        if abs(distance_squared - radius ** 2) < radius:
-
-                            min_x = x - 1
-                            max_x = x
-                            min_y = y - 1
-                            max_y = y
-                            min_z = z - 1
-                            max_z = z
-                            yield SelectionBox((min_x, min_y, min_z), (max_x, max_y, max_z))
-        elif self.options.GetSelection() == 6:
-            circle_size = self.int_size.GetValue()
-            radius = circle_size // 2
-            xx, yy, zz = self.location_last
-
-            for x in range(xx - radius, xx + radius + 1):
-                for y in range(yy - radius, yy + 1):
-                    for z in range(zz - radius, zz + radius + 1):
-
-                        distance_squared = (x - xx) ** 2 + (y - yy) ** 2 + (z - zz) ** 2
-                        if abs(distance_squared - radius ** 2) < radius:
-
-                            min_x = x - 1
-                            max_x = x
-                            min_y = y - 1
-                            max_y = y
-                            min_z = z - 1
-                            max_z = z
-                            yield SelectionBox((min_x, min_y, min_z), (max_x, max_y, max_z))
-
-        elif self.options.GetSelection() == 7:
-            length_x = self.int_x.GetValue()
-            length_y = self.int_y.GetValue()
-            length_z = self.int_z.GetValue()
-            middle_area = []
-            for x in range(xx, xx + length_x):
-                for y in range(yy, yy + length_y):
-                    for z in range(zz, zz + length_z):
-
-                        if y == yy or y == yy + length_y - 1:
+    def cusotome_brush(self, mx, my, mz, settings=None):
+        if settings is None:
+            settings = self._read_brush_settings()
+        kind, size, width, height, depth = settings
+        if kind in (0, 1, 2):
+            cy = my + (2 if kind == 2 else 1)
+            inner = (size - 1) ** 2 + 3
+            outer = size ** 2 + 3
+            for y in range(height + 1):
+                for z in range(depth + 1):
+                    if kind == 0:
+                        yz = y * y + z * z
+                        if yz > outer:
                             continue
+                        first = math.isqrt(inner - yz - 1) + 1 if yz < inner else 0
+                        last = min(width, math.isqrt(outer - yz))
+                    elif kind == 1:
+                        first = max(0, size - 1 - y - z)
+                        last = min(width, size - y - z)
+                    else:
+                        first = 0 if max(y, z) >= size else size
+                        last = width
+                    for x in range(first, last + 1):
+                        mirrored = ((mx - x, cy + y, mz - z), (mx - x, cy - y, mz + z),
+                                    (mx - x, cy - y, mz - z), (mx + x, cy + y, mz + z),
+                                    (mx + x, cy + y, mz - z), (mx + x, cy - y, mz + z),
+                                    (mx + x, cy - y, mz - z), (mx - x, cy + y, mz + z))
+                        if not (x and y and z):
+                            mirrored = dict.fromkeys(mirrored)
+                        for a, b, c in mirrored:
+                            yield SelectionBox((a - 1, b - 1, c - 1), (a, b, c))
 
-                        if (x < xx + size or x >= xx + length_x - size or
-                                z < zz + size or z >= zz + length_z - size):
-                            min_x = x
-                            max_x = x + 1
-                            min_y = y
-                            max_y = y + 1
-                            min_z = z
-                            max_z = z + 1
-                            yield SelectionBox((min_x, min_y, min_z), (max_x, max_y, max_z))
-                        else:
+        elif kind in (3, 4):
+            half = size // 2
+            for layer in range(size):
+                start = max(-half, layer - (size + 1) // 2)
+                stop = half - layer + 1
+                if start >= stop:
+                    break
+                y = my + (layer - size + 1 if kind == 3 else size - layer - 1)
+                for x in range(mx + start, mx + stop):
+                    for z in range(mz + start, mz + stop):
+                        yield SelectionBox((x, y, z), (x + 1, y + 1, z + 1))
 
-                            middle_area.append((x, y, z))
+        elif kind in (5, 6):
+            radius = size // 2
+            ys = range(my, my + radius + 1) if kind == 5 else range(my - radius, my + 1)
+            for x in range(mx - radius, mx + radius + 1):
+                for y in ys:
+                    distance = (x - mx) ** 2 + (y - my) ** 2
+                    for z in range(mz - radius, mz + radius + 1):
+                        if abs(distance + (z - mz) ** 2 - radius ** 2) < radius:
+                            yield SelectionBox((x - 1, y - 1, z - 1), (x, y, z))
+
+        elif kind == 7:
+            for x in range(mx, mx + width):
+                for y in range(my + 2, my + height):
+                    for z in range(mz, mz + depth):
+                        if (x < mx + size or x >= mx + width - size or
+                                z < mz + size or z >= mz + depth - size):
+                            yield SelectionBox((x, y, z), (x + 1, y + 1, z + 1))
 
     def _on_pointer_change(self, evt: PointChangeEvent):
-        if self._pause_pointer:
-            if self._is_enabled or self.click:
-                x, y, z = evt.point
-
-                if self.point_evt != (x, y, z):
-                    self.point_evt = (x, y, z)
-                    if (
-                            self.options.GetSelection(), self.int_size.GetValue(), self.int_x.GetValue(),
-                            self.int_y.GetValue(),
-                            self.int_z.GetValue()) == (self.v1, self.v2, self.v3, self.v4, self.v5):
-                        px, py, pz = evt.point
-                        lx, ly, lz = self.location_last
-
-                        self.sg = ((((px - lx) + x, (py - ly) + y, (pz - lz) + z),
-                                    ((px - lx) + xx, (py - ly) + yy, (pz - lz) + zz))
-                                   for ((x, y, z), (xx, yy, zz)) in
-                                   ((s._point_1, s._point_2) for s in self.canvas.selection.selection_group))
-
-                        self.canvas.selection.set_selection_corners(self.sg)
-                        self.location_last = (px, py, pz)
-
-                    else:
-                        self.v1, self.v2, self.v3, self.v4, self.v5 = self.options.GetSelection(), self.int_size.GetValue(), self.int_x.GetValue(), self.int_y.GetValue(), self.int_z.GetValue()
-                        self.location_last = evt.point
-                        selboxs = self.cusotome_brush(x, y, z)
-                        self.sg = SelectionGroup(selboxs)
-                        merge = self.sg.merge_boxes()
-                        self.canvas.selection.set_selection_group(merge)
-
-        else:
-            self.current_point = evt.point
+        point = tuple(evt.point)
+        if not self._pause_pointer:
+            self.current_point = point
+        elif point != self.point_evt:
+            self.point_evt = point
+            self._preview_brush(point)
         evt.Skip()
 
-    def _refresh_chunk(self, dimension, world, x, z):
+    def _refresh_chunk(self, dimension, x, z):
         cx, cz = block_coords_to_chunk_coords(x, z)
         if self.world.has_chunk(cx, cz, dimension):
             chunk = self.world.get_chunk(cx, cz, dimension)
             chunk.changed = True
 
     def mouse_click(self, event):
-        blocks = self.canvas.selection.selection_group.merge_boxes().blocks
         if self.location_current != self.location_last:
+            blocks = self.canvas.selection.selection_group.merge_boxes().blocks
             self.location_current = self.location_last
             newblock = self._block_define.block
             newEntity = self._block_define.block_entity
@@ -13944,43 +13309,23 @@ class ShapePainter(wx.Frame):
     def mouse_tog_off(self, event):
         if self.timer.IsRunning():
             self.timer.Stop()
-            self.canvas.run_operation(lambda: self._refresh_chunk(self.canvas.dimension,
-                                                                  self.world, self.location_last[0],
-                                                                  self.location_last[2]))
+            if self.location_last:
+                x, _, z = self.location_last
+                self.canvas.run_operation(lambda: self._refresh_chunk(self.canvas.dimension, x, z))
         event.Skip()
 
     def key_down_event(self, evt):
-        if evt.GetKeyCode() == 332 or evt.GetKeyCode() == 315:
-            fake_event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
-            fake_event.SetEventObject(self._north)
-            self._north.ProcessEvent(fake_event)
+        key = evt.GetKeyCode()
+        for codes, button in (((332, 315), self._north), ((326, 317), self._south),
+                              ((330, 316), self._east), ((328, 314), self._west),
+                              ((329, 305), self._up), ((324, 384), self._down)):
+            if key in codes:
+                event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
+                event.SetEventObject(button)
+                button.ProcessEvent(event)
+                break
 
-        if evt.GetKeyCode() == 326 or evt.GetKeyCode() == 317:
-            fake_event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
-            fake_event.SetEventObject(self._south)
-            self._south.ProcessEvent(fake_event)
-
-        if evt.GetKeyCode() == 330 or evt.GetKeyCode() == 316:
-            fake_event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
-            fake_event.SetEventObject(self._east)
-            self._east.ProcessEvent(fake_event)
-
-        if evt.GetKeyCode() == 328 or evt.GetKeyCode() == 314:
-            fake_event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
-            fake_event.SetEventObject(self._west)
-            self._west.ProcessEvent(fake_event)
-
-        if evt.GetKeyCode() == 329 or evt.GetKeyCode() == 305:
-            fake_event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
-            fake_event.SetEventObject(self._up)
-            self._up.ProcessEvent(fake_event)
-
-        if evt.GetKeyCode() == 324 or evt.GetKeyCode() == 384:
-            fake_event = wx.CommandEvent(wx.EVT_BUTTON.typeId)
-            fake_event.SetEventObject(self._down)
-            self._down.ProcessEvent(fake_event)
-
-        if evt.GetKeyCode() == 80:
+        if key == 80:
             self._pause_pointer = not self._pause_pointer
 
             if self._pause_pointer:
@@ -13988,12 +13333,8 @@ class ShapePainter(wx.Frame):
                 self._sizer.Layout()
                 self.staus_pause_pointer.SetLabelText('Press P to pause the pointer')
                 self.staus_pause_pointer.SetForegroundColour((11, 220, 11))
-                try:
-
-                    xx, yy, zz = self.current_point
-                    self._on_pointer_change(PointChangeEvent((xx, yy, zz)))
-                except:
-                    pass
+                if self.current_point:
+                    self._on_pointer_change(PointChangeEvent(self.current_point))
             else:
                 self._sizer.Show(self.move_boxs_sizer, recursive=False)
                 self._sizer.Layout()
@@ -14011,111 +13352,13 @@ class ShapePainter(wx.Frame):
         self.canvas.Bind(EVT_POINT_CHANGE, self._on_pointer_change)
 
     def on_close(self, event):
+        self.timer.Stop()
         self.canvas.Unbind(wx.EVT_KEY_DOWN, handler=self.key_down_event)
         self.canvas.Unbind(wx.EVT_LEFT_DOWN, handler=self.mouse_tog_on)
         self.canvas.Unbind(wx.EVT_LEFT_UP, handler=self.mouse_tog_off)
         self.canvas.Unbind(wx.EVT_TIMER, handler=self.mouse_click, source=self.timer)
         self.canvas.Unbind(EVT_POINT_CHANGE, handler=self._on_pointer_change)
         self.Destroy()
-
-    def location(self) -> PointCoordinates:
-        return self._location.value
-
-    def _on_input_press(self, evt: InputPressEvent):
-        if self.click == True:
-            self._getc()
-
-        evt.Skip()
-
-    def _run_operation(self, _):
-        self._is_enabled = False
-        self._moving = False
-        self.click = False
-        self.canvas.Unbind(EVT_POINT_CHANGE)
-        self.canvas.Unbind(EVT_INPUT_PRESS)
-        data = self._mode_description.GetValue()
-        dataxyz = data.split("\n")
-
-        group = []
-        for d in dataxyz:
-            x, y, z, xx, yy, zz = d.split(",")
-            group.append(SelectionBox((int(x), int(y), int(z)), (int(xx), int(yy), int(zz))))
-        sel = SelectionGroup(group)
-        self.canvas.selection.set_selection_group(sel)
-
-    def _boxUp(self, v):
-        def OnClick(event):
-            sgs = []
-
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym + 1, zm), (xx, yy + 1, zz)))
-
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxDown(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym - 1, zm), (xx, yy - 1, zz)))
-
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxNorth(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym, zm - 1), (xx, yy, zz - 1)))
-
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxSouth(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym, zm + 1), (xx, yy, zz + 1)))
-
-            if len(sgs) > 0:
-                self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxEast(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm + 1, ym, zm), (xx + 1, yy, zz)))
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxWest(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm - 1, ym, zm), (xx - 1, yy, zz)))
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    pass
 
 class MaterialCounter(wx.Frame):
     def __init__(self, parent, canvas, world, *args, **kw):
@@ -14208,29 +13451,24 @@ class MaterialCounter(wx.Frame):
         _clamp_window_to_display(self)
 
     def _run_count(self, _):
-        block_version = self.world.level_wrapper.version
-        version = ("universal", block_version)
-        dimension = self.canvas.dimension
-        get_block = self.world.get_version_block
-        materials = collections.defaultdict(int)
-        selection = self.canvas.selection.selection_group
-        boxes = selection.selection_boxes
+        boxes = self.canvas.selection.selection_group.selection_boxes
         if len(boxes) > 1:
             boxes = self._non_overlapping_boxes(boxes)
-        if self.platform == "bedrock":
-            materials = self._count_bedrock_materials(boxes, dimension, version)
-        else:
-            for box in boxes:
-                for x, y, z in box:
-                    name, ent = get_block(x, y, z, dimension, version)
-                    properties = name.properties
-                    clean_name = str(properties.get('material')).replace('None', '')
-                    clean_name += str(properties.get('plant_type')).replace('None', '')
-                    if clean_name != '':
-                        clean_name += ' '
-                    clean_name += name.base_name
-                    materials[clean_name] += 1
-        self._materials = materials
+        dimension = self.canvas.dimension
+        version = ("universal", self.world.level_wrapper.version)
+        get_block = self.world.get_version_block
+        materials = collections.defaultdict(int)
+        first_positions = {}
+        for box_index, box in enumerate(boxes):
+            for position, count in self._material_samples(box, dimension):
+                block, _ = get_block(*position, dimension, version)
+                label = self._material_label(block)
+                materials[label] += count
+                order = (box_index, *position)
+                if label not in first_positions or order < first_positions[label]:
+                    first_positions[label] = order
+
+        self._materials = {name: materials[name] for name in sorted(materials, key=first_positions.__getitem__)}
         self._update_output()
         self._export.Enable()
 
@@ -14255,54 +13493,48 @@ class MaterialCounter(wx.Frame):
         label += str(properties.get('plant_type')).replace('None', '')
         return (label + ' ' if label else '') + block.base_name
 
-    def _count_bedrock_materials(self, boxes, dimension, version):
-        get_chunk = self.world.get_chunk
-        get_block = self.world.get_version_block
+    def _material_samples(self, box, dimension):
+        if not box.volume:
+            return
+        if box.volume <= 16 or self.platform not in ("java", "bedrock"):
+            for position in box:
+                yield position, 1
+            return
+
         size = self.world.sub_chunk_size
-        materials = collections.defaultdict(int)
-        first_positions = {}
-        for box_index, box in enumerate(boxes):
-            if not box.volume:
+        for (cx, cz), region in box.chunk_boxes(size):
+            if not region.volume:
                 continue
-            for (cx, cz), region in box.chunk_boxes(size):
-                if not region.volume:
-                    continue
-                chunk = get_chunk(cx, cz, dimension)
-                array = numpy.asarray(chunk.blocks[region.chunk_slice(cx, cz, size)])
-                flat = array.ravel()
-                origin = region.min
-                entity_positions = [pos for pos in chunk.block_entities.keys() if pos in region]
-                if entity_positions:
-                    mask = numpy.ones(flat.size, dtype=bool)
-                    for x, y, z in entity_positions:
-                        index = ((x - origin[0]) * array.shape[1] + y - origin[1]) * array.shape[2] + z - origin[2]
-                        mask[index] = False
-                    indices = numpy.flatnonzero(mask)
-                    _, first, counts = numpy.unique(flat[mask], return_index=True, return_counts=True)
-                    first = indices[first]
-                else:
-                    _, first, counts = numpy.unique(flat, return_index=True, return_counts=True)
-                for index, count in zip(first, counts):
-                    offset = numpy.unravel_index(int(index), array.shape)
-                    position = tuple(start + int(delta) for start, delta in zip(origin, offset))
-                    block, _ = get_block(*position, dimension, version)
-                    label = self._material_label(block)
-                    materials[label] += int(count)
-                    order = (box_index, *position)
-                    if label not in first_positions or order < first_positions[label]:
-                        first_positions[label] = order
-                for position in entity_positions:
-                    block, _ = get_block(*position, dimension, version)
-                    label = self._material_label(block)
-                    materials[label] += 1
-                    order = (box_index, *position)
-                    if label not in first_positions or order < first_positions[label]:
-                        first_positions[label] = order
-        return dict(sorted(materials.items(), key=lambda item: first_positions[item[0]]))
+            chunk = self.world.get_chunk(cx, cz, dimension)
+            array = numpy.asarray(chunk.blocks[region.chunk_slice(cx, cz, size)])
+            origin = region.min
+            flat = array.ravel()
+            entities = [pos for pos in chunk.block_entities.keys() if pos in region]
+            if entities:
+                ordinary = numpy.ones(array.shape, dtype=bool)
+                for pos in entities:
+                    x, y, z = pos
+                    ordinary[x - origin[0], y - origin[1], z - origin[2]] = False
+                    yield pos, 1
+                indices = numpy.flatnonzero(ordinary)
+                flat = flat[indices]
+            elif numpy.all(flat == flat[0]):
+                yield origin, flat.size
+                continue
+
+            _, first, counts = numpy.unique(flat, return_index=True, return_counts=True)
+            if entities:
+                first = indices[first]
+            _, height, depth = array.shape
+            for index, count in zip(first, counts):
+                xy, z = divmod(int(index), depth)
+                x, y = divmod(xy, height)
+                yield (origin[0] + x, origin[1] + y, origin[2] + z), int(count)
 
     def _result_rows(self):
+        include_air = self._include_air.GetValue()
         rows = [(name, count) for name, count in self._materials.items()
-                if self._include_air.GetValue() or name not in ('air', 'cave_air', 'void_air')]
+                if include_air or name not in ('air', 'cave_air', 'void_air')]
         if self._readable_names.GetValue():
             rows = [(name.replace('_', ' ').title(), count) for name, count in rows]
         order = self._sort.GetSelection()
@@ -15059,7 +14291,9 @@ class BedRock(wx.Panel):
         res = EntitiePlugin.important_question(self)
         if res == False:
             return
-        new_data = NBTEditor.build_to(self.nbt_editor_instance, _)
+        new_data = self.nbt_editor_instance.read_for_save("Could Not Save Entity")
+        if new_data is None:
+            return
         self.EntyData[selection] = new_data.to_snbt(1)
         if self.world.level_wrapper.version >= (1, 18, 30, 4, 0):
             for snbt, key in zip(self.EntyData, self.Key_tracker):
@@ -15577,8 +14811,9 @@ class Java(wx.Panel):
         res = EntitiePlugin.important_question(self)
         if res == False:
             return
-        newData = NBTEditor.build_to(self.nbt_editor_instance, _)
-        data = newData
+        data = self.nbt_editor_instance.read_for_save("Could Not Save Entity")
+        if data is None:
+            return
         cx, cz = block_coords_to_chunk_coords(data.get("Pos")[0].value, data.get("Pos")[2].value)
         uuid = data.get("UUID")
         rx, rz = chunk_coords_to_region_coords(cx, cz)
@@ -15592,7 +14827,7 @@ class Java(wx.Panel):
             for i, o in enumerate(self.old_to_new_data["Level"]['Entities']):
                 if o.get("UUID") == uuid:
                     self.old_to_new_data["Level"]['Entities'][i] = data
-        self.EntyData[self.ui_entitie_choice_list.GetSelection()] = newData
+        self.EntyData[self.ui_entitie_choice_list.GetSelection()] = data.to_snbt(1)
         self.Entities_region.put_chunk_data(cx % 32, cz % 32, self.old_to_new_data)
         self.Entities_region.save()
         self.world.save()
@@ -15991,176 +15226,25 @@ class EntitiePlugin(wx.Frame):
         finally:
             dialog.Destroy()
 
-    def update_player_data(self, new_data):
-        self_ = self.Parent.Parent
-        save_expanded = []
-        f_root = self_.operation.nbt_editor_instance.tree.GetRootItem()
-        r_c = self_.operation.nbt_editor_instance.tree.GetChildrenCount(f_root, 0)
-
-        def get_full_path(child):
-            tree = self_.operation.nbt_editor_instance.tree
-            index = 0
-            p_type = None
-            nbt_path_keys = []
-            if isinstance(tree.GetItemData(child), tuple):
-                name, data = tree.GetItemData(child)
-                nbt_path_keys.append(name)
-            sibl = tree.GetItemParent(child)
-            while sibl.IsOk():
-                if isinstance(tree.GetItemData(sibl), tuple):
-                    p_type = type(tree.GetItemData(sibl)[1])
-                else:
-                    p_type = tree.GetItemData(sibl)
-
-                if p_type == ListTag or p_type == CompoundTag:
-
-                    item_num = tree.GetChildrenCount(sibl, recursively=False)
-                    f_child, f_c = tree.GetFirstChild(sibl)
-                    f_item = child
-                    for c in range(item_num):
-                        if f_child == f_item:
-                            index = c
-                            break
-                        f_child, f_c = tree.GetNextChild(f_child, f_c)
-                    nbt_path_keys.append(index)
-                if isinstance(tree.GetItemData(sibl), tuple):
-                    nname, ddata = tree.GetItemData(sibl)
-                    nbt_path_keys.append(nname)
-                sibl = tree.GetItemParent(sibl)
-            nbt_path_keys.reverse()
-            return nbt_path_keys[1:]
-
-        def root_path(child):
-            tree = self_.operation.nbt_editor_instance.tree
-            nbt_path_keys = []
-            if isinstance(tree.GetItemData(child), tuple):
-                name, data = tree.GetItemData(child)
-                nbt_path_keys.append(name)
-            sibl = tree.GetItemParent(child)
-            while sibl.IsOk():
-                if isinstance(tree.GetItemData(sibl), tuple):
-                    nname, ddata = tree.GetItemData(sibl)
-                    if ddata == ListTag:
-                        index = 0
-                        item_num = tree.GetChildrenCount(sibl, recursively=False)
-                        f_child, f_c = tree.GetFirstChild(sibl)
-                        f_item = child
-                        f_par = tree.GetItemParent(f_item)
-                        if len(nbt_path_keys) > 0:
-                            for xx in range(len(nbt_path_keys) - 1):
-                                f_par = tree.GetItemParent(f_par)
-                        else:
-                            f_par = child
-                        for c in range(item_num):
-                            if f_child == f_par:
-                                index = c
-                                nbt_path_keys.append(index)
-                            f_child, f_c = tree.GetNextChild(f_child, f_c)
-                    nbt_path_keys.append(nname)
-                sibl = tree.GetItemParent(sibl)
-            nbt_path_keys.reverse()
-            return nbt_path_keys[1:]
-
-        def recurtree(item):
-            if item.IsOk():
-                i_c = self_.operation.nbt_editor_instance.tree.GetChildrenCount(item, recursively=True)
-                f_ic, cc_i = self_.operation.nbt_editor_instance.tree.GetFirstChild(item)
-                for ci in range(i_c):
-                    if f_ic.IsOk():
-
-                        if self_.operation.nbt_editor_instance.tree.IsExpanded(f_ic):
-                            save_expanded.append(copy.copy(root_path(f_ic)))
-                        if self_.operation.nbt_editor_instance.tree.GetChildrenCount(f_ic) > 0:
-                            recurtree(f_ic)
-                    f_ic, cc_i = self_.operation.nbt_editor_instance.tree.GetNextChild(f_ic, cc_i)
-
-        recurtree(f_root)
-        current_scr_h = self_.operation.nbt_editor_instance.tree.GetScrollPos(orientation=wx.VERTICAL)
-
-        self_.bottom_h.Detach(self_.operation.nbt_editor_instance)
-        self_.bottom_h.Detach(self_.operation.ui_entitie_choice_list)
-        self_.operation.nbt_editor_instance.Hide()
-        NBTEditor.close(self_.operation.nbt_editor_instance, None, self_.GetParent())
-        self_.operation.nbt_editor_instance = NBTEditor(self_, new_data)
-        self_.bottom_h.Add(
-            self_.operation.ui_entitie_choice_list,
-            0,
-            wx.EXPAND | wx.RIGHT,
-            self_.FromDIP(5),
-        )
-        self_.bottom_h.Add(self_.operation.nbt_editor_instance, 1, wx.EXPAND)
-
-        self_.nbt_editor_instance = NBTEditor(self_, new_data)
-        root = self_.operation.nbt_editor_instance.tree.GetRootItem()
-        first_c, c = self_.operation.nbt_editor_instance.tree.GetFirstChild(root)
-
-        def re_expand(item):
-            if item.IsOk():
-                i_c = self_.operation.nbt_editor_instance.tree.GetChildrenCount(item)
-                f_ic, cc_i = self_.operation.nbt_editor_instance.tree.GetFirstChild(item)
-                for ci in range(i_c):
-                    if f_ic.IsOk():
-                        if root_path(f_ic) in save_expanded:
-                            self_.operation.nbt_editor_instance.tree.Expand(f_ic)
-                        if self_.operation.nbt_editor_instance.tree.GetChildrenCount(f_ic) > 0:
-                            re_expand(f_ic)
-                    f_ic, cc_i = self_.operation.nbt_editor_instance.tree.GetNextChild(f_ic, cc_i)
-
-        self_.operation.nbt_editor_instance.tree.Expand(first_c)
-        re_expand(root)
-        self_.operation.nbt_editor_instance.tree.SetScrollPos(wx.VERTICAL, current_scr_h)
-        self_.bottom_h.Layout()
-        self_._sizer_v_main.Layout()
-        self_.Layout()
-
-        self.Close()
-
     def Onmsgbox(self, caption, message):
         wx.MessageBox(message, caption, wx.OK | wx.ICON_INFORMATION)
 
     def on_focus(self, evt):
-        setdata = from_snbt(self.operation.EntyData[self.operation.ui_entitie_choice_list.GetSelection()])
-        self.bottom_h.Detach(self.operation.nbt_editor_instance)
-        self.bottom_h.Detach(self.operation.ui_entitie_choice_list)
-        self.operation.nbt_editor_instance.Hide()
-        NBTEditor.close(self.operation.nbt_editor_instance, evt, self.GetParent())
-        self.operation.nbt_editor_instance = NBTEditor(self, setdata)
-        self.bottom_h.Add(
-            self.operation.ui_entitie_choice_list,
-            0,
-            wx.EXPAND | wx.RIGHT,
-            self.FromDIP(5),
-        )
-        self.bottom_h.Add(self.operation.nbt_editor_instance, 1, wx.EXPAND)
-        self.bottom_h.Layout()
-        self._sizer_v_main.Layout()
-        self.Layout()
-
-        (x, y, z) = setdata.get('Pos')[0], setdata.get('Pos')[1], setdata.get('Pos')[2]
-        self.operation._X.SetLabel(str(x).replace("f", " X").replace("d", " X"))
-        self.operation._Y.SetLabel(str(y).replace("f", " Y").replace("d", " Y"))
-        self.operation._Z.SetLabel(str(z).replace("f", " Z").replace("d", " Z"))
-        X = int(str(self.operation._X.GetValue()).replace(" X", "").split(".")[0])
-        Y = int(str(self.operation._Y.GetValue()).replace(" Y", "").split(".")[0])
-        Z = int(str(self.operation._Z.GetValue()).replace(" Z", "").split(".")[0])
-        group = []
-        xx, zz = 1, 1
-        v = (
-            (X),
-            (Y),
-            (Z))
-        if X < 0:
-            xx = -1
-        if Z < 0:
-            zz = -1
-        vv = ((X + xx),
-              (Y + 1),
-              (Z + zz))
-        group.append(SelectionBox(v, vv))
-        sel = SelectionGroup(group)
-        self.canvas.selection.set_selection_group(sel)
+        op = self.operation
+        index = op.ui_entitie_choice_list.GetSelection()
+        if not 0 <= index < len(op.EntyData):
+            return
+        entry = op.EntyData[index]
+        data = from_snbt(entry) if isinstance(entry, str) else entry
+        op.nbt_editor_instance.show_data(data)
+        x, y, z = (float(value) for value in data['Pos'])
+        for field, axis, value in zip((op._X, op._Y, op._Z), "XYZ", (x, y, z)):
+            field.ChangeValue(f"{value} {axis}")
+        X, Y, Z = int(x), int(y), int(z)
+        end = (X + (-1 if X < 0 else 1), Y + 1, Z + (-1 if Z < 0 else 1))
+        box = SelectionBox((X, Y, Z), end)
+        self.canvas.selection.set_selection_group(SelectionGroup([box]))
         if self._teleport_check.GetValue():
-            x, y, z = (x, y, z)
             self.canvas.camera.set_location((x, Y + 10, z))
             self.canvas.camera.set_rotation((34.720000000000006, 90))
             self.canvas.camera._notify_moved()
@@ -16228,6 +15312,83 @@ class EntitiePlugin(wx.Frame):
             return False
         pass
 
+def _add_finder_controls(view):
+    pages = view.found_data.paginate(500)
+    view.above_grid.Clear(delete_windows=True)
+
+    def change_page(event):
+        view.Freeze()
+        try:
+            view.resetData(int(event.GetString()))
+        finally:
+            view.Thaw()
+
+    if pages > 1:
+        view.p_label = wx.StaticText(view, label="Pages:")
+        view.lpage = wx.Choice(view, choices=[])
+        view.lpage.AppendItems([str(number) for number in range(1, pages + 1)])
+        view.lpage.Bind(wx.EVT_CHOICE, change_page)
+        view.lpage.SetSelection(0)
+
+    def toggle(event):
+        _apply_finder_columns(view)
+        view._refresh_columns()
+
+    def column_switch(label):
+        switch = wx.CheckBox(view, label=label)
+        switch.SetValue(True)
+        switch.Bind(wx.EVT_CHECKBOX, toggle)
+        view.above_grid.Add(switch, 0, wx.LEFT, 0)
+        return switch
+
+    label = "Show Columns:         " if pages > 1 else "Show Columns: "
+    view.c_label = wx.StaticText(view, label=label)
+    view.above_grid.Add(view.c_label, 0, wx.LEFT, 0)
+    view.hide_xyz = column_switch("X,Y,Z")
+    view.hide_block = column_switch("Block")
+    view.hide_extra = column_switch("Extra_block ")
+    view.hide_entity = column_switch("Entity Data")
+    if view.platform == 'java':
+        view.hide_extra.Hide()
+    if pages > 1:
+        view.above_grid.Add(view.p_label, 0, wx.LEFT, 0)
+        view.above_grid.Add(view.lpage, 0, wx.LEFT, 0)
+
+def _apply_finder_columns(view):
+    grid = view._the_data
+    coordinates = view.hide_xyz.GetValue()
+    extra = view.platform != 'java' and view.hide_extra.GetValue()
+    visible = (coordinates, coordinates, coordinates, view.hide_block.GetValue(), extra, view.hide_entity.GetValue())
+    for column, show in enumerate(visible):
+        if grid.IsColShown(column) == show:
+            continue
+        if show:
+            grid.ShowCol(column)
+        else:
+            grid.HideCol(column)
+
+def _fill_finder_grid(view, page):
+    grid = view._the_data
+    rows = view.found_data.get_page(page)
+    labels = ("x", "y", "z", "Block", "Extra_Block", "Entity Data")
+    grid.CreateGrid(len(rows), len(labels))
+    grid.SetRowLabelSize(0)
+    grid.SetColLabelSize(20)
+    for column, label in enumerate(labels):
+        grid.SetColLabelValue(column, label)
+
+    for row, (position, data) in enumerate(rows.items()):
+        for column, value in enumerate(position):
+            grid.SetCellValue(row, column, str(value))
+        for column, colour in enumerate(("#ef476f", "#06d6a0", "#118ab2", "#8ecae6")):
+            grid.SetCellBackgroundColour(row, column, colour)
+        for column, key in enumerate(('block_data', 'extra_block', 'entity_data'), start=3):
+            grid.SetCellValue(row, column, data[key].to_snbt(1))
+
+    _apply_finder_columns(view)
+    grid.Bind(wx.grid.EVT_GRID_CELL_RIGHT_CLICK, view.gridClick)
+    grid.Bind(wx.grid.EVT_GRID_CELL_LEFT_CLICK, view.gridClick)
+
 class DataPopOutFrame(wx.Frame):
     def __init__(self, parent, found_data, page, platform, canvas, world):
         super().__init__(parent, title="Data Viewer", size=(600, 600), style=_float_on_parent_style())
@@ -16241,153 +15402,33 @@ class DataPopOutFrame(wx.Frame):
         self.InitUI()
 
     def InitUI(self):
-        self._the_data = wx.grid.Grid(self, size=(540, 540), style=5)
+        self._the_data = None
 
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self.sizer)
         self.above_grid = wx.BoxSizer(wx.HORIZONTAL)
         self.sizer.Add(self.above_grid, 0, wx.ALL, 5)
-        self.sizer.Add(self._the_data, 1, wx.EXPAND | wx.ALL, 5)
 
         self.check_for_pages()
 
-        if self.platform == 'java':
-            self._the_data.HideCol(4)
-
-        self.Layout()
-
-    def pageContol(self, page):
-        if page:
-            self.resetData(page)
-
-        def OnClick(event):
-            self.Freeze()
-            self.resetData(int(event.GetString()))
-            self.Thaw()
-
-        return OnClick
-
-    def hide_columns(self, columns_to_hide):
-        def OnClick(event):
-            hide = event.IsChecked()
-            for col in columns_to_hide:
-                if hide:
-                    self._the_data.ShowCol(col)
-                else:
-                    self._the_data.HideCol(col)
-            self._the_data.ForceRefresh()
-
-        return OnClick
+    def _refresh_columns(self):
+        self._the_data.ForceRefresh()
 
     def resetData(self, page):
-        try:
+        if self._the_data is not None:
             self.sizer.Detach(self._the_data)
-            self._the_data.Hide()
             self._the_data.Destroy()
-            self._the_data = wx.grid.Grid(self, size=(540, 540), style=5)
-        except:
-            pass
-
-        tableCount = len(self.found_data.get_page(page))
-        self._the_data.CreateGrid(tableCount, 6)
-        self._the_data.SetRowLabelSize(0)
-        self._the_data.SetColLabelValue(0, "x")
-        self._the_data.SetColLabelValue(1, "y")
-        self._the_data.SetColLabelValue(2, "z")
-        self._the_data.SetColLabelSize(20)
-        self._the_data.SetColLabelValue(3, "Block")
-        self._the_data.SetColLabelValue(4, "Extra_Block")
-        self._the_data.SetColLabelValue(5, "Entity Data")
-
-        for ind, (xyz, data) in enumerate(self.found_data.get_page(page).items()):
-            self._the_data.SetCellValue(ind, 0, str(xyz[0]))
-            self._the_data.SetCellValue(ind, 1, str(xyz[1]))
-            self._the_data.SetCellValue(ind, 2, str(xyz[2]))
-            self._the_data.SetCellBackgroundColour(ind, 0, "#ef476f")
-            self._the_data.SetCellBackgroundColour(ind, 1, "#06d6a0")
-            self._the_data.SetCellBackgroundColour(ind, 2, "#118ab2")
-            self._the_data.SetCellValue(ind, 3, data['block_data'].to_snbt(1))
-            self._the_data.SetCellBackgroundColour(ind, 3, "#8ecae6")
-            self._the_data.SetCellValue(ind, 4, data['extra_block'].to_snbt(1))
-            self._the_data.SetCellValue(ind, 5, data['entity_data'].to_snbt(1))
-
-        self._the_data.Bind(wx.grid.EVT_GRID_CELL_RIGHT_CLICK, self.gridClick)
-        self._the_data.Bind(wx.grid.EVT_GRID_CELL_LEFT_CLICK, self.gridClick)
-
+        self._the_data = wx.grid.Grid(self, size=(540, 540), style=5)
+        _fill_finder_grid(self, page)
         self.sizer.Add(self._the_data, 1, wx.EXPAND | wx.ALL, 5)
         self._the_data.Fit()
         self._the_data.Show()
         self.Layout()
 
     def check_for_pages(self):
-        try:
-            for item in self.above_grid.GetChildren():
-                window = item.GetWindow()
-                if window:
-                    window.Hide()
-                    window.Destroy()
-                else:
-                    self.sizer.Detach(item)
-        except:
-            pass
-
-        pages = self.found_data.paginate(500)
-        if pages > 1:
-            self.p_label = wx.StaticText(self, label="Pages:")
-            self.lpage = wx.Choice(self, choices=[])
-            self.lpage.AppendItems([str(x) for x in range(1, pages + 1)])
-            self.lpage.Bind(wx.EVT_CHOICE, self.pageContol(None))
-            self.lpage.SetSelection(0)
-
-            self.c_label = wx.StaticText(self, label="Show Columns:         ")
-            self.hide_xyz = wx.CheckBox(self, label="X,Y,Z")
-            self.hide_block = wx.CheckBox(self, label="Block")
-            self.hide_extra = wx.CheckBox(self, label="Extra_block ")
-            self.hide_entity = wx.CheckBox(self, label="Entity Data")
-            self.hide_xyz.SetValue(True)
-            self.hide_block.SetValue(True)
-            self.hide_extra.SetValue(True)
-            self.hide_entity.SetValue(True)
-            if self.platform == 'java':
-                self.hide_extra.Hide()
-            self.hide_xyz.Bind(wx.EVT_CHECKBOX, self.hide_columns([0, 1, 2]))
-            self.hide_block.Bind(wx.EVT_CHECKBOX, self.hide_columns([3]))
-            self.hide_extra.Bind(wx.EVT_CHECKBOX, self.hide_columns([4]))
-            self.hide_entity.Bind(wx.EVT_CHECKBOX, self.hide_columns([5]))
-            self.above_grid.Add(self.c_label, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_xyz, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_block, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_extra, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_entity, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.p_label, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.lpage, 0, wx.LEFT, 0)
-
-            self.pageContol(1)
-            self.Layout()
-        else:
-            self.c_label = wx.StaticText(self, label="Show Columns: ")
-            self.hide_xyz = wx.CheckBox(self, label="X,Y,Z")
-            self.hide_block = wx.CheckBox(self, label="Block")
-            self.hide_extra = wx.CheckBox(self, label="Extra_block ")
-            self.hide_entity = wx.CheckBox(self, label="Entity Data")
-            self.hide_xyz.SetValue(True)
-            self.hide_block.SetValue(True)
-            self.hide_extra.SetValue(True)
-            self.hide_entity.SetValue(True)
-            if self.platform == 'java':
-                self.hide_extra.Hide()
-            self.hide_xyz.Bind(wx.EVT_CHECKBOX, self.hide_columns([0, 1, 2]))
-            self.hide_block.Bind(wx.EVT_CHECKBOX, self.hide_columns([3]))
-            self.hide_extra.Bind(wx.EVT_CHECKBOX, self.hide_columns([4]))
-            self.hide_entity.Bind(wx.EVT_CHECKBOX, self.hide_columns([5]))
-            self.above_grid.Add(self.c_label, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_xyz, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_block, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_extra, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_entity, 0, wx.LEFT, 0)
-
-            self.pageContol(1)
-            self.Layout()
+        _add_finder_controls(self)
+        self.resetData(1)
+        self.Layout()
 
     def copy_text_to_find(self, _):
         self.Parent.textF.SetValue(self.textGrid.GetValue())
@@ -16556,6 +15597,71 @@ class ProgressBar:
 
         return False
 
+def _finder_chunks(canvas, world, mode, chunks_done, dimension_key=None):
+    if mode == 2:
+        locations = world.all_chunk_coords(canvas.dimension)
+    else:
+        locations = canvas.selection.selection_group.chunk_locations()
+    if dimension_key is None:
+        keys = ((x, z) for x, z in locations)
+    else:
+        keys = (struct.pack('<ii', x, z) + dimension_key for x, z in locations)
+    if not chunks_done:
+        return list(keys)
+    done = set(chunks_done)
+    return [key for key in keys if key not in done]
+
+def _finder_palette_matches(palette, keys, java=False):
+    terms = [key.lower() for key in keys]
+    matches = []
+    for index, block in enumerate(palette):
+        text = (block.to_snbt(1) if java else block.to_snbt()).lower()
+        if any(term in text for term in terms):
+            matches.append(index)
+    return matches
+
+def _finder_positions(indices, matches, selection, cx, cy, cz):
+    if selection is not None:
+        section = SelectionBox.create_sub_chunk_box(cx, cy, cz)
+        regions = selection.intersection(section).selection_boxes
+        if not regions:
+            return
+        selected = numpy.zeros(indices.shape, dtype=bool)
+        for region in regions:
+            selected[region.sub_chunk_slice(cx, cy, cz)] = True
+
+    for index in matches:
+        positions = indices == index
+        if selection is not None:
+            positions &= selected
+        for x, y, z in zip(*numpy.where(positions)):
+            yield index, x, y, z
+
+def _finder_tag(tag):
+    return tag.compound if isinstance(tag, NamedTag) else tag
+
+def _finder_sections(data, previous=None):
+    sections = collections.defaultdict(list)
+    positions = data.keys() if previous is None else previous.keys()
+    for pos in positions:
+        if previous is not None:
+            row = data.get(pos)
+            if row is None:
+                continue
+            old = previous[pos]
+            if (row['block_data'] == old['block_data'] and row['extra_block'] == old['extra_block']
+                    and _finder_tag(row['entity_data']) == _finder_tag(old['entity_data'])):
+                continue
+        sections[block_coords_to_chunk_coords(*pos)].append(pos)
+    return sections
+
+def _finder_entity_position(record):
+    tag = _finder_tag(record)
+    return tag['x'].py_int, tag['y'].py_int, tag['z'].py_int
+
+def _finder_entities(records):
+    return {_finder_entity_position(tag): tag for tag in records}
+
 class ProcessAnvilBD:
     def __init__(self, found_data, parent=None, world=None, canvas=None):
         self.pause_count = None
@@ -16564,110 +15670,72 @@ class ProcessAnvilBD:
         self.p_bar = ProgressBar()
         self.canvas = canvas
         self.world = world
-        self.search = ''
 
     def get_dim_vpath_java_dir(self, regonx, regonz):
-        file = "r." + str(regonx) + "." + str(regonz) + ".mca"
-        path = self.world.level_wrapper.path
-        full_path = ''
+        file = f"r.{regonx}.{regonz}.mca"
         dim = ''
         if 'minecraft:the_end' in self.canvas.dimension:
             dim = 'DIM1'
         elif 'minecraft:the_nether' in self.canvas.dimension:
             dim = 'DIM-1'
-        elif 'minecraft:overworld' in self.canvas.dimension:
-            dim = ''
-
-        print(self.canvas.dimension)
-        version = "region"
-        full_path = os.path.join(path, dim, version, file)
-        return full_path
+        return os.path.join(self.world.level_wrapper.path, dim, "region", file)
 
     def progress_bar(self, total, cnt, title=None, text=None, update_interval=50):
         return self.p_bar.progress_bar(total, cnt, title=title, text=text, update_interval=update_interval)
 
-    def search_raw(self, block_search_keys, block_e_search_keys, search, mode, chunks_done=None):
-        chunks = None
-        self.found_data.clear()
-        if mode <= 1:
-            if chunks_done:
-                chunks = [(xx, zz)
-                          for (xx, zz) in self.canvas.selection.selection_group.chunk_locations()
-                          if (xx, zz) not in chunks_done]
-            else:
-                chunks = [(xx, zz) for (xx, zz) in self.canvas.selection.selection_group.chunk_locations()]
-        elif mode == 2:
-            if chunks_done:
-                self.found_data.clear()
-                chunks = [(xx, zz) for (xx, zz) in self.world.all_chunk_coords(self.canvas.dimension)
-                          if (xx, zz) not in chunks_done]
-            else:
-                chunks = [(xx, zz) for (xx, zz) in self.world.all_chunk_coords(self.canvas.dimension)]
+    @staticmethod
+    def _region_chunks(chunks):
+        regions = collections.defaultdict(list)
+        for cx, cz in chunks:
+            regions[chunk_coords_to_region_coords(cx, cz)].append((cx, cz))
+        return regions
 
+    @staticmethod
+    def _section_indices(states):
+        packed = states.get('data')
+        if packed is None:
+            return numpy.zeros((16, 16, 16), dtype=int)
+        bits = max((len(states['palette']) - 1).bit_length(), 4)
+        indices = decode_long_array(packed.py_data, 4096, bits_per_entry=bits, dense=False)
+        return indices.reshape(16, 16, 16).transpose(2, 0, 1)
+
+    def search_raw(self, block_search_keys, block_e_search_keys, search, mode, chunks_done=None):
+        record = self.found_data.start_search()
+        selection = self.canvas.selection.selection_group if mode == 0 else None
+        chunks = _finder_chunks(self.canvas, self.world, mode, chunks_done)
+        self.status = False
         total = len(chunks)
         cnt = 0
         chunk_done = set()
         chunk_pause = None
-        location_dict = collections.defaultdict(list)
 
-        for xx, zz in chunks:
-            rx, rz = chunk_coords_to_region_coords(xx, zz)
-            location_dict[(rx, rz)].append((xx, zz))
-
-        for rx, rz in location_dict.keys():
+        for (rx, rz), region_chunks in self._region_chunks(chunks).items():
             data = AnvilRegionInterface(self.get_dim_vpath_java_dir(rx, rz), mcc=True)
-            for cx, cz in location_dict[(rx, rz)]:
-
+            for cx, cz in region_chunks:
                 nbtdata = data.get_data(cx % 32, cz % 32)
                 for be in nbtdata['block_entities']:
-                    if any(item.lower() in be.to_snbt().lower() for item in block_e_search_keys):
+                    text = be.to_snbt().lower()
+                    if any(item.lower() in text for item in block_e_search_keys):
                         x, y, z = be.get('x').py_int, be.get('y').py_int, be.get('z').py_int
                         if be.get('id').py_str.lower() not in str(block_search_keys):
                             block_search_keys.append(be.get('id').py_str.lower())
-                        if mode == 0 and (x, y, z) in self.canvas.selection.selection_group.blocks:
-                            self.found_data.set_data(x, y, z, CompoundTag({}), CompoundTag({}), be,
-                                                     create_backup=True)
-                        elif mode > 0:
-                            self.found_data.set_data(x, y, z, CompoundTag({}), CompoundTag({}), be,
-                                                     create_backup=True)
+                        if selection is None or (x, y, z) in selection:
+                            record((x, y, z), CompoundTag({}), CompoundTag({}), be)
 
                 for sec in nbtdata.get('sections'):
+                    states = sec.get('block_states')
+                    if not states:
+                        continue
+                    palette = states.get('palette')
+                    matches = _finder_palette_matches(palette, block_search_keys, java=True)
+                    if not matches:
+                        continue
+
                     level = sec['Y'].py_int
-
-                    if sec.get('block_states', None):
-                        palette = sec['block_states'].get('palette', None)
-                        for nbt in palette:
-                            if any(item.lower() in nbt.to_snbt(1).lower() for item in block_search_keys):
-                                p_data = sec['block_states'].get('data', None)
-                                palette_length = len(palette) - 1
-                                bits_per_entry = max(palette_length.bit_length(), 4)
-
-                                if p_data is not None:
-                                    arr = decode_long_array(p_data.py_data, 16 * 16 * 16,
-                                                            bits_per_entry=bits_per_entry, dense=False)
-                                    arr = arr.reshape(16, 16, 16).swapaxes(0, 2).swapaxes(1, 2)
-                                else:
-                                    arr = numpy.zeros((16, 16, 16), dtype=int)
-
-                                for bit, block in enumerate(palette):
-                                    if any(item.lower() in block.to_snbt(1).lower() for item in block_search_keys):
-                                        indices = numpy.where(arr == bit)
-                                        cords = list(zip(*indices))
-                                        xc, xy, xz = cx * 16, level * 16, cz * 16
-
-                                        for x, y, z in cords:
-                                            kx, ky, kz = (x + xc, xy + y, z + xz)
-                                            existing_data = self.found_data.get((kx, ky, kz))
-                                            entity_data = existing_data.get(
-                                                'entity_data') if existing_data else CompoundTag({})
-                                            if mode == 0 and (
-                                                    kx, ky, kz) in self.canvas.selection.selection_group.blocks:
-                                                self.found_data.set_data(kx, ky, kz, block, CompoundTag({}),
-                                                                         entity_data,
-                                                                         create_backup=True)
-                                            elif mode > 0:
-                                                self.found_data.set_data(kx, ky, kz, block, CompoundTag({}),
-                                                                         entity_data, create_backup=True)
+                    indices = self._section_indices(states)
+                    for bit, x, y, z in _finder_positions(indices, matches, selection, cx, level, cz):
+                        position = (x + cx * 16, y + level * 16, z + cz * 16)
+                        record(position, palette[bit], CompoundTag({}))
 
                 chunk_done.add((cx, cz))
                 cnt += 1
@@ -16683,69 +15751,49 @@ class ProcessAnvilBD:
                     self.progress_bar(total, total, text=search)
                     break
 
-        if len(self.found_data.get_data()) > 0:
-
             if chunk_pause or self.status:
-                return chunk_done, self.found_data
-            else:
-                return chunk_pause, self.found_data
-        else:
-            return None, None
+                break
+
+        return (chunk_done if chunk_pause or self.status else None), self.found_data
+
+    @staticmethod
+    def _region_sections(sections):
+        regions = collections.defaultdict(dict)
+        for section, positions in sections.items():
+            cx, _, cz = section
+            regions[chunk_coords_to_region_coords(cx, cz)][section] = positions
+        return regions
 
     def get_blocks_by_locations(self, data):
-        new_data = UniqueObjectDict()
-        location_dict = collections.defaultdict(lambda: collections.defaultdict(list))
-        total = data.get_keys_len()
-        cnt = 0
-        for x, y, z in data.keys():
-            xx, yy, zz = block_coords_to_chunk_coords(x, y, z)
-            rx, rz = chunk_coords_to_region_coords(xx, zz)
-
-            if (xx, yy, zz) in location_dict[(rx, rz)]:
-                location_dict[(rx, rz)][(xx, yy, zz)].append((x, y, z))
-            else:
-                location_dict[(rx, rz)][(xx, yy, zz)] = [(x, y, z)]
-
-        for (rx, rz), chunk_data in location_dict.items():
-            data = AnvilRegionInterface(self.get_dim_vpath_java_dir(rx, rz), mcc=True)
-
-            for (cx, cy, cz), block_locations in chunk_data.items():
-                nbtdata = data.get_data(cx % 32, cz % 32)
-
-                for sec in nbtdata.get('sections'):
-                    level = sec['Y'].py_int
-                    if level == cy:
-
-                        be_loc = collections.defaultdict(list)
-                        for be in nbtdata['block_entities']:
-                            x, y, z = be.get('x').py_int, be.get('y').py_int, be.get('z').py_int
-                            for xx, yy, zz in block_locations:
-                                if (x, y, z) == (xx, yy, zz):
-                                    be_loc[(x, y, z)] = be
-                                else:
-                                    be_loc[(x, y, z)] = CompoundTag({})
-
-                        if sec.get('block_states', None):
-                            if sec['block_states'].get('palette', None):
-                                if sec['block_states'].get('data', None):
-                                    for xx, yy, zz in block_locations:
-                                        palette = sec['block_states'].get('palette', None)
-                                        p_data = sec['block_states'].get('data', None)
-                                        palette_length = len(palette) - 1
-                                        bits_per_entry = max(palette_length.bit_length(), 4)
-                                        arr = decode_long_array(p_data.py_data, 16 * 16 * 16,
-                                                                bits_per_entry=bits_per_entry, dense=False)
-                                        arr = arr.reshape(16, 16, 16).swapaxes(0, 2).swapaxes(1, 2)
-                                        block_nbt = palette[arr[xx % 16][yy % 16][zz % 16]]
-                                        new_data[(xx, yy, zz)] = {'block_data': block_nbt,
-                                                                  "extra_block": CompoundTag({}),
-                                                                  "entity_data": be_loc[xx, yy, zz]}
-                                        cnt += 1
-                                        close = self.progress_bar(total, cnt, title='Matching Blocks',
-                                                                  text='Current Progress', update_interval=10000)
-                                        if close:
-                                            break
-        self.found_data.backup = new_data
+        regions = self._region_sections(_finder_sections(data))
+        backup = UniqueObjectDict()
+        total = len(data)
+        count = 0
+        for (rx, rz), sections in regions.items():
+            region = AnvilRegionInterface(self.get_dim_vpath_java_dir(rx, rz), mcc=True)
+            last_chunk = None
+            for (cx, cy, cz), positions in sections.items():
+                if last_chunk != (cx, cz):
+                    chunk = region.get_data(cx % 32, cz % 32)
+                    entities = _finder_entities(chunk.get('block_entities', ()))
+                    levels = {s['Y'].py_int: s for s in chunk['sections']}
+                    last_chunk = cx, cz
+                states = levels[cy]['block_states']
+                palette = states['palette']
+                if not palette or ('data' not in states and len(palette) != 1):
+                    raise ValueError("Incomplete block states in the selected section.")
+                indices = self._section_indices(states)
+                for pos in positions:
+                    x, y, z = pos
+                    block = palette[indices[x % 16, y % 16, z % 16]]
+                    backup[pos] = {'block_data': block, 'extra_block': CompoundTag({}),
+                                   'entity_data': entities.get(pos, CompoundTag({}))}
+                    count += 1
+                    if self.progress_bar(total, count, title='Matching Blocks',
+                                         text='Current Progress', update_interval=10000):
+                        return False
+        self.found_data.backup = backup
+        return True
 
     def fast_apply(self, old=None, new=None, mode=None, name=None, ex_old=None, ex_new=None, ex_name=None):
         if mode == 0:
@@ -16762,14 +15810,8 @@ class ProcessAnvilBD:
             no_property_mode = True
         total = len(chunks)
         cnt = 0
-        region_dict = collections.defaultdict(list)
 
-        for (chunk_x, chunk_z) in chunks:
-            region_x, region_z = chunk_coords_to_region_coords(chunk_x, chunk_z)
-            region_dict[(region_x, region_z)].append((chunk_x, chunk_z))
-
-        for (region_coords, chunk_list) in region_dict.items():
-            region_x, region_z = region_coords
+        for (region_x, region_z), chunk_list in self._region_chunks(chunks).items():
             world_data = AnvilRegion(self.get_dim_vpath_java_dir(region_x, region_z))
 
             for (chunk_x, chunk_z) in chunk_list:
@@ -16816,121 +15858,87 @@ class ProcessAnvilBD:
             world_data.save()
             world_data.unload()
 
+    def _apply_section(self, chunk, level, positions, mode, done, total):
+        section = next((s for s in chunk.get('sections', ()) if s['Y'].py_int == level), None)
+        states = section.get('block_states') if section is not None else None
+        palette = states['palette'] if states else None
+        indices = None
+        entity_indexes = None
+        canceled = False
+        for pos in positions:
+            row = self.found_data.data[pos]
+            entity = _finder_tag(row['entity_data'])
+            if entity:
+                if all(k in entity for k in ('x', 'y', 'z')):
+                    records = chunk['block_entities']
+                    if entity_indexes is None:
+                        entity_indexes = {_finder_entity_position(tag): i for i, tag in enumerate(records)}
+                    location = _finder_entity_position(entity)
+                    if location in entity_indexes:
+                        records[entity_indexes[location]] = entity
+                    else:
+                        entity_indexes[location] = len(records)
+                        records.append(entity)
+                else:
+                    wx.MessageBox('Each block entity needs x, y and z coordinates.',
+                                  "Missing Coordinates", wx.OK | wx.ICON_INFORMATION)
+
+            block = row['block_data']
+            if states and block and mode > 0:
+                old = self.found_data.backup[pos]['block_data']
+                for i, entry in enumerate(palette):
+                    if entry == old:
+                        palette[i] = block
+            elif states and block:
+                if indices is None:
+                    indices = self._section_indices(states).astype(numpy.int32, copy=False)
+                    counts = numpy.bincount(indices.ravel(), minlength=len(palette)).tolist()
+                x, y, z = pos
+                local = x % 16, y % 16, z % 16
+                current = indices[local]
+                index = next((i for i, entry in enumerate(palette) if entry == block), None)
+                if index is None:
+                    if 0 in counts:
+                        index = counts.index(0)
+                        palette[index] = block
+                    else:
+                        index = len(palette)
+                        palette.append(block)
+                        counts.append(0)
+                counts[current] -= 1
+                counts[index] += 1
+                indices[local] = index
+
+            done.append(pos)
+            if self.progress_bar(total, len(done), title="Applying Blocks", text="Current Progress",
+                                 update_interval=10000):
+                canceled = True
+                break
+
+        if indices is not None:
+            ordered = indices.transpose(1, 2, 0).ravel()
+            bits = max((len(palette) - 1).bit_length(), 4)
+            states['data'] = LongArrayTag(encode_long_array(ordered, bits_per_entry=bits, dense=False))
+        return canceled
+
     def apply(self, mode):
-        new_data = self.found_data.get_data()
-        old_data = self.found_data.get_copy()
-        changed_chunks = UniqueObjectDict()
-
-        for key in old_data.keys():
-            if key in new_data and new_data[key] != old_data[key]:
-                changed_chunks[key] = {**new_data[key], "old_block": old_data[key]["block_data"],
-                                       "old_entity": old_data[key]["entity_data"]}
-
-        total = changed_chunks.get_keys_len()
-        cnt = 0
-        self.progress_bar(total, cnt, title="Applying Blocks", text="Current Progress",
-                          update_interval=10000)
-        region_dict = collections.defaultdict(lambda: collections.defaultdict(list))
-        for (x, y, z), data in changed_chunks.items():
-            xx, yy, zz = block_coords_to_chunk_coords(x, y, z)
-            rx, rz = chunk_coords_to_region_coords(xx, zz)
-
-            if (xx, yy, zz) in region_dict[(rx, rz)]:
-                region_dict[(rx, rz)][(xx, yy, zz)].append({(x, y, z): data})
-            else:
-                region_dict[(rx, rz)][(xx, yy, zz)] = [{(x, y, z): data}]
-
-        for (rx, rz), chunk_data in region_dict.items():
-            world_data = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz))
-
-            for (cx, cy, cz), block_locations_data in chunk_data.items():
-                world_nbt = world_data.get_chunk_data(cx % 32, cz % 32)
-                sections = {sec['Y'].value: sec for sec in world_nbt['sections']} if 'sections' in world_nbt else {}
-                for block_list in block_locations_data:
-                    for (x, y, z), data in block_list.items():
-                        ix, iy, iz = x % 16, y % 16, z % 16
-                        block_data, block_entitie = data['block_data'], data['entity_data']
-                        old_data, old_entitie = data['old_block'], data['old_entity']
-
-                        new_block_needed = True
-                        sec = sections.get(cy)
-                        if len(block_entitie) > 0:
-                            if all(block_entitie.get(k) is not None for k in ('x', 'y', 'z')):
-                                bx, by, bz = block_entitie['x'], block_entitie['y'], block_entitie['z']
-                                index = next(
-                                    (i for i, be in enumerate(world_nbt['block_entities']) if
-                                     (bx, by, bz) == (be['x'], be['y'], be['z'])),
-                                    None
-                                )
-
-                                if index is not None:
-                                    if world_nbt['block_entities'][index] != block_entitie:
-                                        world_nbt['block_entities'][index] = block_entitie
-                                else:
-                                    world_nbt['block_entities'].append(block_entitie)
-                            else:
-                                wx.MessageBox('Each block entity needs x, y and z coordinates.',
-                                              "Missing Coordinates",
-                                              wx.OK | wx.ICON_INFORMATION)
-
-                        if sec and 'block_states' in sec:
-                            p_data = sec['block_states'].get('data', None)
-                            palette = sec['block_states'].get('palette', None)
-                            if mode > 0:
-                                for i, blk in enumerate(palette):
-                                    if old_data == blk:
-                                        palette[i] = block_data
-                                sec['block_states']['palette'] = palette
-                                cnt += 1
-                                cancel = self.progress_bar(total, cnt, title="Applying Blocks", text="Current Progress",
-                                                           update_interval=10000)
-                                if cancel:
-                                    break
-                            else:
-                                cnt += 1
-                                palette_length = len(palette) - 1
-                                bits_per_entry = max(palette_length.bit_length(), 4)
-                                arr = (decode_long_array(p_data.py_data, 16 * 16 * 16,
-                                                         bits_per_entry=bits_per_entry,
-                                                         dense=False).reshape(16, 16, 16)
-                                       .swapaxes(0, 2).swapaxes(1, 2)) \
-                                    if p_data is not None else numpy.zeros((16, 16, 16), dtype=int)
-
-                                for inx, n in enumerate(palette):
-                                    if block_data == n:
-                                        new_block_needed = False
-                                        if arr[ix][iy][iz] != inx:
-                                            arr[ix][iy][iz] = inx
-                                        break
-
-                                if new_block_needed:
-
-                                    used_indices = set(arr.flatten())
-                                    unused_index = next((i for i in range(len(palette)) if i not in used_indices), None)
-
-                                    if unused_index is not None:
-                                        palette[unused_index] = block_data
-                                        arr[ix][iy][iz] = unused_index
-                                    else:
-                                        palette.append(block_data)
-                                        new_inx = len(palette) - 1
-                                        arr[ix][iy][iz] = new_inx
-
-                                arr = arr.swapaxes(0, 2).swapaxes(0, 1).flatten()
-                                palette_length = len(palette) - 1
-                                bits_per_entry = max(palette_length.bit_length(), 4)
-                                arr_compact = encode_long_array(arr, bits_per_entry=bits_per_entry, dense=False)
-                                sec['block_states']['data'] = LongArrayTag(arr_compact)
-                                sec['block_states']['palette'] = palette
-
-                                cancel = self.progress_bar(total, cnt, title="Applying Blocks", text="Current Progress",
-                                                           update_interval=10000)
-                                if cancel:
-                                    break
-
-                world_data.put_chunk_data(cx % 32, cz % 32, world_nbt)
-            world_data.save()
-            world_data.unload()
+        sections = _finder_sections(self.found_data.data, self.found_data.get_copy())
+        total = sum(map(len, sections.values()))
+        done = []
+        for (rx, rz), changes in self._region_sections(sections).items():
+            region = AnvilRegion(self.get_dim_vpath_java_dir(rx, rz))
+            try:
+                for (cx, cy, cz), positions in changes.items():
+                    chunk = region.get_chunk_data(cx % 32, cz % 32)
+                    canceled = self._apply_section(chunk.compound, cy, positions, mode, done, total)
+                    region.put_chunk_data(cx % 32, cz % 32, chunk)
+                    if canceled:
+                        region.save()
+                        self.found_data.mark_applied(done)
+                        return None
+                region.save()
+            finally:
+                region.unload()
         return self.found_data
 
 class ProcessLevelDB:
@@ -16942,21 +15950,10 @@ class ProcessLevelDB:
         self.p_bar = ProgressBar()
         self.canvas = canvas
         self.world = world
-        self.search = ''
 
     @property
     def level_db(self):
         return self.world.level_wrapper.level_db
-
-    @property
-    def get_dim(self):
-        return self.canvas.dimension
-
-    def leveldb(self, key):
-        try:
-            return self.level_db.get(key)
-        except:
-            return None
 
     def byte_dim(self):
         dim = self.canvas.dimension
@@ -16979,43 +15976,26 @@ class ProcessLevelDB:
         prefix = struct.pack('<ii', x, z) + self.byte_dim()
         return prefix + struct.pack('<bb', 47, y), prefix + bytes([49])
 
-    def get_v_off(self, data):
-        version = data[0]
-        offset = 3
-        self.v_byte = 9
-        if version == 8:
-            self.v_byte = 8
-            offset = 2
-        return offset
+    @staticmethod
+    def get_v_off(data):
+        return 2 if data[0] == 8 else 3
+
+    def _read_layer(self, raw):
+        data, indices, width = self.get_blocks(raw)
+        count = 1
+        if width > 0:
+            count = struct.unpack_from('<I', data)[0]
+            data = data[4:]
+        context = ReadContext()
+        tags = load(data, count=count, little_endian=True, read_context=context)
+        return [tag.compound for tag in tags], indices, data[context.offset:]
 
     def get_pallets_and_extra(self, raw_sub_chunk):
-        block_pal_dat, block_bits, bpv = self.get_blocks(raw_sub_chunk)
-
-        if bpv < 1:
-            pallet_size, pallet_data = 1, block_pal_dat
-        else:
-            pallet_size, pallet_data = struct.unpack('<I', block_pal_dat[:4])[0], block_pal_dat[4:]
-
-        op = ReadContext()
-        nbt_p = load(pallet_data, count=pallet_size, little_endian=True, read_context=op)
-        pallet_data = pallet_data[op.offset:]
-
-        blocks = [n.compound for n in nbt_p]
-
-        extra_blocks, extra_pnt_bits = [], None
-        if pallet_data:
-            block_pal_dat, extra_block_bits, bpv = self.get_blocks(pallet_data)
-            if bpv < 1:
-                pallet_size, pallet_data = 1, block_pal_dat
-            else:
-                pallet_size, pallet_data = struct.unpack('<I', block_pal_dat[:4])[0], block_pal_dat[4:]
-            extra_pnt_bits = extra_block_bits
-
-            op = ReadContext()
-            nbt_p2 = load(pallet_data, count=pallet_size, little_endian=True, read_context=op)
-            extra_blocks = [n.compound for n in nbt_p2]
-
-        return blocks, block_bits, extra_blocks, extra_pnt_bits
+        blocks, indices, remaining = self._read_layer(raw_sub_chunk)
+        if not remaining:
+            return blocks, indices, [], None
+        extras, extra_indices, _ = self._read_layer(remaining)
+        return blocks, indices, extras, extra_indices
 
     def get_blocks(self, raw_sub_chunk):
         bpv, rawdata = struct.unpack("b", raw_sub_chunk[0:1])[0] >> 1, raw_sub_chunk[1:]
@@ -17031,200 +16011,108 @@ class ProcessLevelDB:
             block_bits = numpy.zeros((16, 16, 16), dtype=numpy.int16)
         return rawdata, block_bits, bpv
 
-    def back_2_raw(self, lay_one, pal_one, lay_two, pal_two, y_level):
-        byte_blocks = []
-        bytes_nbt = []
-        header, lays = b'', 1
-        if len(pal_two) > 0:
-            lays = 2
-        if self.v_byte > 8:
-            header = struct.pack('bbb', self.v_byte, lays, y_level)
-        else:
-            header = struct.pack('bb', self.v_byte, lays)
-
-        if len(pal_two) > 0:
-            block_list = [lay_one, lay_two]
-            pal_len = [len(pal_one), len(pal_two)]
-            raw = b''
-            for rnbt in pal_one:
-                raw += rnbt.save_to(compressed=False, little_endian=True)
-            bytes_nbt.append(raw)
-            raw = b''
-            for rnbt in pal_two:
-                raw += rnbt.save_to(compressed=False, little_endian=True)
-            bytes_nbt.append(raw)
-        else:
-            block_list = [lay_one]
-            pal_len = [len(pal_one)]
-            raw = b''
-            for rnbtx in pal_one:
-                raw += rnbtx.save_to(compressed=False, little_endian=True)
-            bytes_nbt.append(raw)
-        for ii, b in enumerate(block_list):
-            bpv = max(int(numpy.amax(b)).bit_length(), 1)
-            if bpv == 7:
-                bpv = 8
-            elif 9 <= bpv <= 15:
-                bpv = 16
-            if ii > 0:
-                header = b''
-            compact_level = bytes([bpv << 1])
-            bpw = (32 // bpv)
-            wc = -(-4096 // bpw)
-            compact = b.swapaxes(1, 2).ravel()
-            compact = numpy.ascontiguousarray(compact[::-1], dtype=">i").view(dtype="uint8")
-            compact = numpy.unpackbits(compact)
-            compact = compact.reshape(4096, -1)[:, -bpv:]
-            compact = numpy.pad(compact, [(wc * bpw - 4096, 0), (0, 0)], "constant", )
-            compact = compact.reshape(-1, bpw * bpv)
-            compact = numpy.pad(compact, [(0, 0), (32 - bpw * bpv, 0)], "constant", )
-            compact = numpy.packbits(compact).view(dtype=">i4").tobytes()
-            compact = bytes(reversed(compact))
-            byte_blocks.append(header + compact_level + compact + struct.pack("<I", pal_len[ii]) + bytes_nbt[ii])
-        return b''.join(byte_blocks)
+    @staticmethod
+    def _pack_layer(indices, palette):
+        width = max(int(indices.max()).bit_length(), 1)
+        if width == 7:
+            width = 8
+        elif 9 <= width <= 15:
+            width = 16
+        per_word = 32 // width
+        words = -(-4096 // per_word)
+        values = indices.swapaxes(1, 2).ravel()
+        padded = numpy.zeros(words * per_word, dtype=numpy.uint32)
+        padded[:4096] = values
+        shifts = numpy.arange(per_word, dtype=numpy.uint32) * width
+        packed = numpy.bitwise_or.reduce(padded.reshape(words, per_word) << shifts, axis=1)
+        parts = [bytes([width << 1]), packed.astype('<u4', copy=False).tobytes(), struct.pack('<I', len(palette))]
+        parts.extend(tag.save_to(compressed=False, little_endian=True) for tag in palette)
+        return b''.join(parts)
 
     def get_blocks_by_locations(self, data):
-        location_dict = collections.defaultdict(list)
+        sections = _finder_sections(data)
+        backup = UniqueObjectDict()
+        last_key = None
+        for count, (section, positions) in enumerate(sections.items(), 1):
+            sub_key, entity_key = self.block_cords_to_bedrock_db_keys(section)
+            if entity_key != last_key:
+                try:
+                    raw_entities = self.level_db.get(entity_key)
+                except KeyError:
+                    raw_entities = None
+                entities = _finder_entities(unpack_nbt_list(raw_entities)) if raw_entities else {}
+                last_key = entity_key
 
-        for x, y, z in data.keys():
-            xx, yy, zz = block_coords_to_chunk_coords(x, y, z)
-            location_dict[(xx, yy, zz)].append((x, y, z))
-
-        total = len(location_dict)
-        cnt = 0
-        block_entity = UniqueObjectDict()
-        new_data = UniqueObjectDict()
-        for key, b_list in location_dict.items():
-            sub_key, be_key = self.block_cords_to_bedrock_db_keys(key)
-            for k, v in self.level_db.iterate(start=be_key, end=be_key + b'\xff\xff\xff'):
-                if k == be_key:
-                    data = unpack_nbt_list(v)
-                    for nbt in data:
-                        x, y, z = nbt.get('x').py_int, nbt.get('y').py_int, nbt.get('z').py_int
-                        if (x, y, z) in b_list:
-                            block_entity[(x, y, z)] = {"entity_data": nbt}
-
-            for k, v in self.level_db.iterate(start=sub_key, end=sub_key + b'\xff\xff\xff'):
-                if k == sub_key:
-                    level = struct.unpack('b', k[-1:])[0]
-                    offset = self.get_v_off(v)
-                    blocks, block_bits, extra_blk, extra_blk_bits = self.get_pallets_and_extra(v[offset:])
-                    cc, xx = struct.unpack('<ii', k[:8])
-                    xc, xy, xz = cc * 16, level * 16, xx * 16
-                    for bit, block in enumerate(blocks):
-                        indices = numpy.where(block_bits == bit)
-                        cords = list(zip(*indices))
-
-                        for x, y, z in cords:
-                            kx, ky, kz = (x + xc, xy + y, z + xz)
-                            if (kx, ky, kz) in b_list:
-                                block_data = blocks[bit]
-                                extra_block = extra_blk[extra_blk_bits[x][y][z]] if (
-                                    isinstance(extra_blk_bits, numpy.ndarray)) else CompoundTag({})
-
-                                entity = block_entity.get((kx, ky, kz))
-                                entity_data = entity['entity_data'] if entity else CompoundTag({})
-                                new_data.add((kx, ky, kz), {
-                                    'block_data': block_data,
-                                    "extra_block": extra_block,
-                                    "entity_data": entity_data
-                                })
-
-            cnt += 1
-            stop = self.progress_bar(total, cnt,
-                                     text=f'Progress...', title='Matching Blocks', update_interval=200)
-            if stop:
-                break
-
-        self.found_data.backup = new_data
+            raw = self.level_db.get(sub_key)
+            blocks, bits, extras, extra_bits = self.get_pallets_and_extra(raw[self.get_v_off(raw):])
+            ordered = sorted((bits[x % 16, y % 16, z % 16], (x, y, z)) for x, y, z in positions)
+            for index, pos in ordered:
+                x, y, z = pos
+                extra = CompoundTag({})
+                if extra_bits is not None:
+                    extra = extras[extra_bits[x % 16, y % 16, z % 16]]
+                backup[pos] = {'block_data': blocks[index], 'extra_block': extra,
+                               'entity_data': entities.get(pos, CompoundTag({}))}
+            if self.progress_bar(len(sections), count, title='Matching Blocks',
+                                 text='Progress...', update_interval=200):
+                return False
+        self.found_data.backup = backup
+        return True
 
     def add_remove_version_tag(self, remove=False):
-        if remove:
-            self.found_data.data.update_dict_list('block_data', 'version')
-            self.found_data.data.update_dict_list('extra_block', 'version')
-            self.found_data.backup.update_dict_list('block_data', 'version')
-            self.found_data.backup.update_dict_list('extra_block', 'version')
-        else:
-            self.found_data.data.update_dict_list('block_data', 'version', self.block_version)
-            self.found_data.data.update_dict_list('extra_block', 'version', self.block_version)
-            self.found_data.backup.update_dict_list('block_data', 'version', self.block_version)
-            self.found_data.backup.update_dict_list('extra_block', 'version', self.block_version)
+        version = None if remove else self.block_version
+        for records in (self.found_data.data, self.found_data.backup):
+            for layer in ('block_data', 'extra_block'):
+                records.update_dict_list(layer, 'version', version)
+
+    def _subchunk_records(self, prefix):
+        start = prefix + bytes([47])
+        for key, raw in self.level_db.iterate(start=start, end=prefix + bytes([48])):
+            if len(key) == len(start) + 1 and key.startswith(start):
+                yield key, raw
 
     def search_raw(self, block_search_keys, block_e_search_keys, search, mode, chunks_done=None):
-        byte_dim = self.byte_dim()
-        chunks = None
-        self.found_data.clear()
-        if mode <= 1:
-
-            if chunks_done:
-                chunks = [struct.pack('<ii', xx, zz) + byte_dim
-                          for (xx, zz) in self.canvas.selection.selection_group.chunk_locations()
-                          if struct.pack('<ii', xx, zz) + byte_dim not in chunks_done]
-            else:
-                chunks = [struct.pack('<ii', xx, zz) + byte_dim for (xx, zz) in
-                          self.canvas.selection.selection_group.chunk_locations()]
-
-        if mode == 2:
-            if chunks_done:
-                self.found_data.clear()
-                chunks = [struct.pack('<ii', xx, zz) + byte_dim
-                          for (xx, zz) in self.world.all_chunk_coords(self.canvas.dimension)
-                          if struct.pack('<ii', xx, zz) + byte_dim not in chunks_done]
-            else:
-                chunks = [struct.pack('<ii', xx, zz) + byte_dim for (xx, zz) in
-                          self.world.all_chunk_coords(self.canvas.dimension)]
-
+        record = self.found_data.start_search()
+        selection = self.canvas.selection.selection_group if mode == 0 else None
+        chunks = _finder_chunks(self.canvas, self.world, mode, chunks_done, self.byte_dim())
+        self.status = False
         total = len(chunks)
         cnt = 0
         chunk_done = set()
         chunk_pause = None
+        entity_tokens = [item.encode()[1:-1] for item in block_e_search_keys]
+        entity_terms = [item.lower() for item in block_e_search_keys]
+        block_tokens = [item.encode()[1:-1] for item in block_search_keys]
         for chunkkey in chunks:
             chunk_done.add(chunkkey)
 
-            for k, v in self.level_db.iterate(start=chunkkey, end=chunkkey + b'\xff\xff\xff'):
-                if k == chunkkey + bytes([49]):
-                    if any(item.encode()[1:-1] in v for item in block_e_search_keys):
-                        data = unpack_nbt_list(v)
+            try:
+                entities = self.level_db.get(chunkkey + bytes([49]))
+            except KeyError:
+                entities = None
+            if entities and any(token in entities for token in entity_tokens):
+                for nbt in unpack_nbt_list(entities):
+                    text = nbt.to_snbt(1).lower()
+                    if not any(term in text for term in entity_terms):
+                        continue
+                    x, y, z = nbt.get('x').py_int, nbt.get('y').py_int, nbt.get('z').py_int
+                    if selection is None or (x, y, z) in selection:
+                        record((x, y, z), CompoundTag({}), CompoundTag({}), nbt)
 
-                        for nbt in data:
-                            x, y, z = nbt.get('x').py_int, nbt.get('y').py_int, nbt.get('z').py_int
-                            nbtlower = nbt.to_snbt(1).lower()
-                            if any(item.lower() in nbtlower for item in block_e_search_keys):
-                                x, y, z = nbt.get('x').py_int, nbt.get('y').py_int, nbt.get('z').py_int
-                                if mode == 0 and (x, y, z) in self.canvas.selection.selection_group.blocks:
-                                    self.found_data.set_data(x, y, z, CompoundTag({}), CompoundTag({}), nbt,
-                                                             create_backup=True)
-                                elif mode > 0:
-                                    self.found_data.set_data(x, y, z, CompoundTag({}), CompoundTag({}), nbt,
-                                                             create_backup=True)
-
-            for k, v in self.level_db.iterate(start=chunkkey, end=chunkkey + b'\xff\xff\xff'):
-
-                if k[-2] == 47 and len(k) == len(chunkkey) + 2:
-
-                    if any(item.encode()[1:-1] in v for item in block_search_keys):
-                        level = struct.unpack('b', struct.pack('B', k[-1]))[0]
-                        offset = self.get_v_off(v)
-                        blocks, block_bits, extra_blk, extra_blk_bits = self.get_pallets_and_extra(v[offset:])
-                        for bit, block in enumerate(blocks):
-                            if any(item.lower() in block.to_snbt().lower() for item in block_search_keys):
-                                indices = numpy.where(block_bits == bit)
-                                cords = list(zip(*indices))
-                                cc, xx = struct.unpack('<ii', k[:8])
-                                xc, xy, xz = cc * 16, level * 16, xx * 16
-                                for x, y, z in cords:
-                                    kx, ky, kz = (x + xc, xy + y, z + xz)
-                                    block_data = blocks[bit]
-                                    extra_block = extra_blk[extra_blk_bits[x][y][z]] if (
-                                        isinstance(extra_blk_bits, numpy.ndarray)) else CompoundTag({})
-                                    existing_data = self.found_data.get((kx, ky, kz))
-                                    entity_data = existing_data.get('entity_data') if existing_data else CompoundTag({})
-                                    if mode == 0 and (kx, ky, kz) in self.canvas.selection.selection_group.blocks:
-                                        self.found_data.set_data(kx, ky, kz, block_data, extra_block, entity_data,
-                                                                 create_backup=True)
-                                    elif mode > 0:
-                                        self.found_data.set_data(kx, ky, kz, block_data, extra_block, entity_data,
-                                                                 create_backup=True)
+            for key, raw in self._subchunk_records(chunkkey):
+                if not any(token in raw for token in block_tokens):
+                    continue
+                level = struct.unpack_from('b', key, -1)[0]
+                offset = self.get_v_off(raw)
+                blocks, block_bits, extra_blocks, extra_bits = self.get_pallets_and_extra(raw[offset:])
+                matches = _finder_palette_matches(blocks, block_search_keys)
+                if not matches:
+                    continue
+                cx, cz = struct.unpack_from('<ii', chunkkey)
+                for bit, x, y, z in _finder_positions(block_bits, matches, selection, cx, level, cz):
+                    position = (x + cx * 16, y + level * 16, z + cz * 16)
+                    extra = extra_blocks[extra_bits[x, y, z]] if isinstance(extra_bits, numpy.ndarray) else CompoundTag({})
+                    record(position, blocks[bit], extra)
 
             cnt += 1
             pause_cnt = self.pause_count
@@ -17237,17 +16125,11 @@ class ProcessLevelDB:
             if found_blocks > pause_cnt:
                 chunk_pause = True
                 self.progress_bar(total, total, text=search)
-
                 break
 
-        if len(self.found_data.get_data()) > 0:
+        if self.found_data.data:
             self.add_remove_version_tag(True)
-            if chunk_pause or self.status:
-                return chunk_done, self.found_data
-            else:
-                return chunk_pause, self.found_data
-        else:
-            return None, None
+        return (chunk_done if chunk_pause or self.status else None), self.found_data
 
     @staticmethod
     def _replace_palette_entries(raw, rules):
@@ -17322,9 +16204,7 @@ class ProcessLevelDB:
         skipped = 0
         for number, (x, z) in enumerate(chunks, 1):
             prefix = struct.pack('<ii', x, z) + dimension
-            for key, raw in self.level_db.iterate(start=prefix + bytes([47]), end=prefix + bytes([48])):
-                if len(key) != len(prefix) + 2 or not key.startswith(prefix + bytes([47])):
-                    continue
+            for key, raw in self._subchunk_records(prefix):
                 if not any(token in raw for token in names):
                     continue
                 try:
@@ -17339,108 +16219,81 @@ class ProcessLevelDB:
         if skipped:
             print(f"Fast Apply skipped {skipped} subchunks that could not be read.")
 
+    @staticmethod
+    def _palette_index(palette, block):
+        try:
+            return palette.index(block)
+        except ValueError:
+            palette.append(block)
+            return len(palette) - 1
+
+    def _updated_entities(self, key, changes):
+        try:
+            raw = self.level_db.get(key)
+        except KeyError:
+            raw = None
+        records = unpack_nbt_list(raw) if raw else []
+        for i, record in enumerate(records):
+            pos = _finder_entity_position(record)
+            if pos in changes:
+                records[i] = changes.pop(pos)
+        records.extend(changes.values())
+        updated = pack_nbt_list(records)
+        return updated if updated != raw else None
+
+    def _apply_section(self, section, positions):
+        sub_key, entity_key = self.block_cords_to_bedrock_db_keys(section)
+        raw = self.level_db.get(sub_key)
+        offset = self.get_v_off(raw)
+        blocks, bits, remaining = self._read_layer(raw[offset:])
+        extras, extra_bits, tail = self._read_layer(remaining) if raw[1] > 1 else ([], None, remaining)
+        main_changed = extra_changed = False
+        changes = {}
+        for pos in positions:
+            row = self.found_data.data[pos]
+            block, extra = row['block_data'], row['extra_block']
+            x, y, z = pos
+            local = x % 16, y % 16, z % 16
+            if block:
+                if blocks[bits[local]] != block:
+                    bits[local] = self._palette_index(blocks, block)
+                    main_changed = True
+                if extra:
+                    if extra_bits is None:
+                        extra_bits = numpy.zeros((16, 16, 16), dtype=numpy.int16)
+                        extras.append(CompoundTag({'name': StringTag('minecraft:air'), 'states': CompoundTag(),
+                                                   'version': self.block_version}))
+                    if extras[extra_bits[local]] != extra:
+                        extra_bits[local] = self._palette_index(extras, extra)
+                        extra_changed = True
+            if _finder_tag(row['entity_data']):
+                changes[pos] = row['entity_data']
+
+        entities = self._updated_entities(entity_key, changes) if changes else None
+        if main_changed or extra_changed:
+            header = bytearray(raw[:offset])
+            if extra_changed:
+                header[1] = max(2, header[1])
+            main = self._pack_layer(bits, blocks) if main_changed else raw[offset:len(raw) - len(remaining)]
+            rest = self._pack_layer(extra_bits, extras) + tail if extra_changed else remaining
+            self.level_db.put(sub_key, bytes(header) + main + rest)
+        if entities is not None:
+            self.level_db.put(entity_key, entities)
+
     def apply(self, mode):
-        self.add_remove_version_tag()
-        new_data = self.found_data.get_data()
-        old_data = self.found_data.get_copy()
-
-        changed_chunks = {}
-        location_dict = collections.defaultdict(list)
-        for key in old_data.keys():
-            if new_data[key] != old_data[key]:
-                changed_chunks[key] = new_data[key]
-        for x, y, z in changed_chunks.keys():
-            xx, yy, zz = block_coords_to_chunk_coords(x, y, z)
-            location_dict[(xx, yy, zz)].append(((x, y, z), (block_enty_raw_cords(x, y, z))))
-        total = len(location_dict)
-        cnt = 0
-        air_block = from_snbt('{"name": "minecraft:air","states": {}}')
-        air_block['version'] = self.block_version
-
-        for key, b_list in location_dict.items():
-            sub_key, be_key = self.block_cords_to_bedrock_db_keys(key)
-            cnt += 1
-            db_data = self.level_db.get(sub_key)
-            y_level = struct.unpack('b', struct.pack('B', sub_key[-1]))[0]
-            off = self.get_v_off(db_data)
-            b, bits, eb, eb_bits = self.get_pallets_and_extra(db_data[off:])
-            for (x, y, z), r in b_list:
-
-                block_data, extra_block = changed_chunks[(x, y, z)]['block_data'], changed_chunks[(x, y, z)][
-                    'extra_block']
-                if len(block_data) > 0:
-
-                    if b[bits[x % 16][y % 16][z % 16]] != block_data:
-                        if block_data in b:
-                            inx = b.index(block_data)
-                            bits[x % 16][y % 16][z % 16] = inx
-                        else:
-                            b.append(block_data)
-                            inx = b.index(block_data)
-                            bits[x % 16][y % 16][z % 16] = inx
-                    else:
-                        if block_data in b:
-                            inx = b.index(block_data)
-                            bits[x % 16][y % 16][z % 16] = inx
-                        else:
-                            b.append(block_data)
-                            inx = b.index(block_data)
-                            bits[x % 16][y % 16][z % 16] = inx
-
-                    if len(extra_block) > 0:
-                        if eb_bits is not None:
-                            if eb[eb_bits[x % 16][y % 16][z % 16]] != extra_block:
-
-                                if extra_block in eb:
-                                    inx = eb.index(extra_block)
-                                    eb_bits[x % 16][y % 16][z % 16] = inx
-                                else:
-                                    eb.append(extra_block)
-                                    inx = eb.index(extra_block)
-                                    eb_bits[x % 16][y % 16][z % 16] = inx
-                        else:
-                            eb_bits = numpy.zeros((16, 16, 16), dtype=numpy.int16)
-                            eb.append(air_block)
-                            eb.append(extra_block)
-                            inx = eb.index(extra_block)
-                            eb_bits[x % 16][y % 16][z % 16] = inx
-
-            new_raw = self.back_2_raw(bits, b, eb_bits, eb, y_level)
-            self.level_db.put(sub_key, new_raw)
-
-            raw_be = self.leveldb(be_key)
-            b_enty_list = []
-            has_had_data = False
-            if raw_be:
-                b_enty_list = unpack_nbt_list(raw_be)
-                has_had_data = True
-            for (x, y, z), r in b_list:
-                is_in_raw = False
-                is_in_new = False
-                if raw_be:
-                    if r in raw_be:
-                        is_in_raw = True
-                if len(changed_chunks[(x, y, z)]['entity_data']) > 0:
-                    is_in_new = True
-                if is_in_raw or is_in_new:
-                    if is_in_raw:
-                        not_exsist = True
-                        for i, o_nbt in enumerate(b_enty_list):
-                            ox, oy, oz = o_nbt.get('x').py_int, o_nbt.get('y').py_int, o_nbt.get('z').py_int
-                            if (ox, oy, oz) == (x, y, z):
-                                b_enty_list[i] = changed_chunks[(x, y, z)]['entity_data']
-                                not_exsist = False
-                        if not_exsist:
-                            b_enty_list.append(changed_chunks[(x, y, z)]['entity_data'])
-                    elif is_in_new:
-                        if len(changed_chunks[(x, y, z)]['entity_data']) > 0:
-                            b_enty_list.append(changed_chunks[(x, y, z)]['entity_data'])
-            if len(b_enty_list) > 0 or has_had_data:
-                raw_list = pack_nbt_list(b_enty_list)
-                self.level_db.put(be_key, raw_list)
-
-            self.progress_bar(total, cnt, title='Applying Block Changes', text='Progress...', update_interval=100)
-        self.add_remove_version_tag(True)
+        done = []
+        try:
+            self.add_remove_version_tag()
+            sections = _finder_sections(self.found_data.data, self.found_data.get_copy())
+            for count, (section, positions) in enumerate(sections.items(), 1):
+                self._apply_section(section, positions)
+                done.extend(positions)
+                if self.progress_bar(len(sections), count, title='Applying Block Changes',
+                                     text='Progress...', update_interval=100):
+                    self.found_data.mark_applied(done)
+                    return None
+        finally:
+            self.add_remove_version_tag(True)
         return self.found_data
 
 class UniqueObjectDict:
@@ -17551,8 +16404,42 @@ class FoundData:
                              "extra_block": extra_block,
                              "entity_data": entity_data})
 
+    def start_search(self):
+        self.clear()
+        groups = collections.defaultdict(list)
+
+        def record(position, block, extra, entity=None):
+            if entity is None:
+                previous = self.get(position)
+                entity = previous['entity_data'] if previous else CompoundTag({})
+
+            if entity:
+                group = position
+            else:
+                group = str(block.get('name', block.get('Name')))
+            row = {'block_data': block, 'extra_block': extra, 'entity_data': entity}
+            candidates = groups[group]
+            for index in candidates:
+                stored = self.data.obj_list[index]
+                if type(stored['entity_data']) is type(entity) and stored == row:
+                    break
+            else:
+                index = len(self.data.obj_list)
+                candidates.append(index)
+                self.data.obj_list.append(row)
+                self.backup.obj_list.append(row.copy())
+
+            self.data.obj_dict[position] = index
+            self.backup.obj_dict[position] = index
+
+        return record
+
     def get_copy(self):
         return self.backup
+
+    def mark_applied(self, positions):
+        for pos in positions:
+            self.backup[pos] = self.data[pos].copy()
 
     def reset_backup(self, data):
         self.backup = UniqueObjectDict()
@@ -17572,7 +16459,7 @@ class FoundData:
             return None
         start = (page_number - 1) * self.page_size
         end = start + self.page_size
-        keys = list(self.data.obj_dict.keys())[start:end]
+        keys = islice(self.data.obj_dict, start, end)
         return {key: self.data.get(key) for key in keys}
 
     def clear(self):
@@ -19941,13 +18828,9 @@ class FinderReplacer(wx.Frame):
         self.version = self.world.level_wrapper.version
         self.platform = self.world.level_wrapper.platform
         self.chunks_done = None
-        if self.platform == 'bedrock':
-            self.found_data = FoundData(world=self.world, canvas=self.canvas)
-            self.find_level_data = ProcessLevelDB(self.found_data, parent=self, world=self.world, canvas=self.canvas)
-
-        else:
-            self.found_data = FoundData(world=self.world, canvas=self.canvas)
-            self.find_level_data = ProcessAnvilBD(self.found_data, parent=self, world=self.world, canvas=self.canvas)
+        self.found_data = FoundData(world=self.world, canvas=self.canvas)
+        processor = ProcessLevelDB if self.platform == 'bedrock' else ProcessAnvilBD
+        self.find_level_data = processor(self.found_data, parent=self, world=self.world, canvas=self.canvas)
 
         self.Freeze()
 
@@ -20104,8 +18987,7 @@ class FinderReplacer(wx.Frame):
         self.Thaw()
 
     def position_selection(self, _):
-        position_ = PositionSelection(self.parent, self.font, self.canvas, self.world)
-        position_.Show()
+        PositionSelection(self.parent, self.canvas, self.world)
 
     def set_version_block(self):
         for k, v in self.find_level_data.level_db.iterate(start=b'\x00',
@@ -20434,42 +19316,51 @@ class FinderReplacer(wx.Frame):
                 file.write(zlib.compress(pickle.dumps((self.found_data.data, self.found_data.backup))))
 
     def loadjson(self, _):
-        fdlg = wx.FileDialog(self, "Load Block Data", "", "",
-                             f"{self.platform}_block_data: "
-                             f"(*.{self.platform}_block_data)|*.{self.platform}_block_data", wx.FD_OPEN)
-        if fdlg.ShowModal() == wx.ID_OK:
-            pathto = fdlg.GetPath()
-            with open(pathto, 'rb') as f:
-                found_data_backup = pickle.loads(zlib.decompress(f.read()))
+        wildcard = f"{self.platform}_block_data: (*.{self.platform}_block_data)|*.{self.platform}_block_data"
+        with wx.FileDialog(self, "Load Block Data", wildcard=wildcard, style=wx.FD_OPEN) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            with open(dialog.GetPath(), 'rb') as file:
+                data, backup = pickle.loads(zlib.decompress(file.read()))
 
-            self.found_data.data, self.found_data.backup = found_data_backup
-            if self.found_data.data.obj_list == self.found_data.backup.obj_list:
-                difference = "The saved blocks match the comparison data in the file."
-            else:
-                difference = ("The saved blocks differ from the comparison data in the file.\n"
-                              "Direct Apply may change blocks even if you make no further edits.")
+        if data.obj_dict == backup.obj_dict and data.obj_list == backup.obj_list:
+            difference = "The saved blocks match the comparison data in the file."
+        else:
+            difference = ("The saved blocks differ from the comparison data in the file.\n"
+                          "Direct Apply may change blocks even if you make no further edits.")
 
-            result = wx.MessageBox(
-                f'{difference}\n\n'
-                'Compare the saved blocks with the current world?\n'
-                'Choose Yes to read the blocks at those locations in this world.\n'
-                'Choose No to use the comparison data stored in the file.\n\n'
-                'Loading data from a different world may cause errors.',
-                "Block Comparison",
-                wx.YES | wx.NO | wx.ICON_ASTERISK
-            )
-
-            if result == wx.YES:
-                self.find_level_data.get_blocks_by_locations(self.found_data.data)
-            else:
-                self.check_for_pages()
+        result = wx.MessageBox(
+            f'{difference}\n\n'
+            'Compare the saved blocks with the current world?\n'
+            'Choose Yes to read the blocks at those locations in this world.\n'
+            'Choose No to use the comparison data stored in the file.\n\n'
+            'Loading data from a different world may cause errors.',
+            "Block Comparison",
+            wx.YES | wx.NO | wx.ICON_ASTERISK
+        )
+        if result == wx.YES:
+            try:
+                if not self.find_level_data.get_blocks_by_locations(data):
+                    return
+            except (ChunkLoadError, ChunkDoesNotExist, OSError, KeyError, IndexError, ValueError,
+                    TypeError, AttributeError, OverflowError, struct.error, NBTError, EOFError) as error:
+                self.find_level_data.p_bar.stop()
+                wx.MessageBox("Some saved blocks could not be read in this world. Your previous results "
+                              "are unchanged. Check the world and dimension, then try again.\n\n"
+                              f"Details: {error}", "Block Comparison", wx.OK | wx.ICON_WARNING)
+                return
+        else:
+            self.found_data.backup = backup
+        self.found_data.data = data
+        self.chunks_done = None
+        self._show_results()
 
     def apply_raw(self, _):
         mode = self.lst_mode.GetSelection()
         self.world.purge()
 
-        self.found_data = self.find_level_data.apply(mode)
-        self.found_data.reset_backup(self.found_data.data)
+        if self.find_level_data.apply(mode) is not None:
+            self.found_data.reset_backup(self.found_data.data)
 
         self.canvas.renderer.render_world.chunk_manager.unload()
         self.canvas.renderer.render_world.unload()
@@ -20500,173 +19391,73 @@ class FinderReplacer(wx.Frame):
 
         return search, mode, block_search_keys, block_e_search_keys
 
-    def hide_the_row_with_cols(self):
-        try:
-            for item in self.above_grid.GetChildren():
-                window = item.GetWindow()
-                if window:
-                    window.Hide()
-                    window.Destroy()
-                else:
-                    self.sizer.Detach(item)
-        except:
-            pass
-
     def _start_the_search(self, _):
-        pause_count = int(self.set_max_found_input.GetValue())
-        self.find_level_data.pause_count = pause_count
         self.continue_button.Hide()
         self.chunks_done = None
-        search, mode, block_search_keys, block_e_search_keys = self.search_data()
-        if search:
-            if self.platform == 'bedrock':
-
-                self.chunks_done, self.found_data = self.find_level_data.search_raw(
-                    block_search_keys, block_e_search_keys, search, mode)
-                if self.chunks_done:
-                    self.Freeze()
-                    self.continue_button.Show()
-                    self.Layout()
-                    self.Thaw()
-            else:
-                self.chunks_done, self.found_data = self.find_level_data.search_raw(
-                    block_search_keys, block_e_search_keys, search, mode)
-                if self.chunks_done:
-                    self.Freeze()
-                    self.continue_button.Show()
-                    self.Layout()
-                    self.Thaw()
-
-            if len(self.found_data.data) > 0 and search:
-                self.Freeze()
-                self.check_for_pages()
-                self.Layout()
-                self.Thaw()
-            else:
-                self.hide_the_row_with_cols()
-                self.Freeze()
-                self._the_data.Hide()
-                self.Layout()
-                self.parent.Layout()
-                self.Thaw()
-                wx.MessageBox(f'No blocks matched "{search}".\n'
-                              f'Try a different search mode or selection.', "No Blocks Found", wx.OK | wx.ICON_INFORMATION)
+        self._run_finder_search()
 
     def continue_search(self, _):
-        pause_count = int(self.set_max_found_input.GetValue())
-        self.find_level_data.pause_count = pause_count
-        search, mode, block_search_keys, block_e_search_keys = self.search_data()
-        chunks_done, self.found_data = (
-            self.find_level_data.search_raw(block_search_keys, block_e_search_keys,
-                                            search, mode, chunks_done=self.chunks_done))
-        if chunks_done:
-            self.chunks_done = [*chunks_done, *self.chunks_done]
-            self.Freeze()
-            self.continue_button.Show()
-        else:
-            self.chunks_done = None
-            self.Freeze()
-            self.continue_button.Hide()
+        self._run_finder_search(self.chunks_done)
 
-        self.check_for_pages()
-        self.Layout()
-        self.Thaw()
+    def _run_finder_search(self, previous=None):
+        self.find_level_data.pause_count = int(self.set_max_found_input.GetValue())
+        search, mode, block_keys, entity_keys = self.search_data()
+        if not search:
+            return
 
-    def pageContol(self, page):
-        if page:
-            self.resetData(page)
+        done, self.found_data = self.find_level_data.search_raw(
+            block_keys, entity_keys, search, mode, chunks_done=previous)
+        self.chunks_done = done
+        if done and previous:
+            self.chunks_done = set(previous).union(done)
 
-        def OnClick(event):
-            self.Freeze()
-            self.resetData(int(event.GetString()))
+        self._show_results()
+        if not self.found_data.data and not self.chunks_done:
+            wx.MessageBox(f'No blocks matched "{search}".\n'
+                          'Try a different search mode or selection.', "No Blocks Found", wx.OK | wx.ICON_INFORMATION)
+
+    def _show_results(self):
+        has_results = bool(self.found_data.data)
+        self.Freeze()
+        try:
+            self.continue_button.Show(bool(self.chunks_done))
+            if has_results:
+                self.check_for_pages()
+            else:
+                self.above_grid.Clear(delete_windows=True)
+                self._the_data.Hide()
+            self.Layout()
+            if not has_results:
+                self.parent.Layout()
+        finally:
             self.Thaw()
 
-        return OnClick
+    def _fit_results(self):
+        self._the_data.Fit()
+        self._the_data.Layout()
+        self.Fit()
+        self.Layout()
+        self.parent.Layout()
 
-    def hide_columns(self, columns_to_hide):
-        def OnClick(event):
-            hide = event.IsChecked()
-            for col in columns_to_hide:
-                if hide:
-                    self._the_data.ShowCol(col)
-                    self._the_data.Fit()
-                    self._the_data.Layout()
-                    self.Fit()
-                    self.Layout()
-                    self.parent.Layout()
-                    self.Layout()
-                else:
-                    self._the_data.HideCol(col)
-                    self._the_data.Fit()
-                    self._the_data.Layout()
-                    self.Fit()
-                    self.Layout()
-                    self.parent.Layout()
-                    self.Layout()
-
-        return OnClick
+    def _refresh_columns(self):
+        self._fit_results()
+        self.Layout()
 
     def resetData(self, page):
-        pop_out_table = self._set_is_pop_out.GetValue()
-
-        try:
-            if pop_out_table:
-                self.topTable.Detach(self._the_data)
-                self._the_data.Hide()
-
-                self._the_data.Fit()
-                self._the_data.Layout()
-                self.Fit()
-                self.Layout()
-                self.parent.Layout()
-            else:
-
-                self.topTable.Detach(self._the_data)
-                self._the_data.Hide()
-                self._the_data = wx.grid.Grid(self, size=self.FromDIP(wx.Size(540, 540)), style=5)
-        except:
-            pass
-
-        if pop_out_table:
+        self.topTable.Detach(self._the_data)
+        self._the_data.Hide()
+        if self._set_is_pop_out.GetValue():
+            self._fit_results()
             self.pop_out_frame = DataPopOutFrame(self, self.found_data, page, self.platform, self.canvas, self.world)
             self.pop_out_frame.Show()
-            self.hide_the_row_with_cols()
-        else:
-            tableCount = len(self.found_data.get_page(page))
-            self._the_data.CreateGrid(tableCount, 6)
-            self._the_data.SetRowLabelSize(0)
-            self._the_data.SetColLabelValue(0, "x")
-            self._the_data.SetColLabelValue(1, "y")
-            self._the_data.SetColLabelValue(2, "z")
-            self._the_data.SetColLabelSize(20)
-            self._the_data.SetColLabelValue(3, "Block")
+            self.above_grid.Clear(delete_windows=True)
+            return
 
-            self._the_data.SetColLabelValue(4, "Extra_Block")
-            self._the_data.SetColLabelValue(5, "Entity Data")
-
-            for ind, (xyz, data) in enumerate(self.found_data.get_page(page).items()):
-                self._the_data.SetCellValue(ind, 0, str(xyz[0]))
-                self._the_data.SetCellValue(ind, 1, str(xyz[1]))
-                self._the_data.SetCellValue(ind, 2, str(xyz[2]))
-                self._the_data.SetCellBackgroundColour(ind, 0, "#ef476f")
-                self._the_data.SetCellBackgroundColour(ind, 1, "#06d6a0")
-                self._the_data.SetCellBackgroundColour(ind, 2, "#118ab2")
-                self._the_data.SetCellValue(ind, 3, data['block_data'].to_snbt(1))
-                self._the_data.SetCellBackgroundColour(ind, 3, "#8ecae6")
-                self._the_data.SetCellValue(ind, 4, data['extra_block'].to_snbt(1))
-                self._the_data.SetCellValue(ind, 5, data['entity_data'].to_snbt(1))
-
-            self._the_data.Bind(wx.grid.EVT_GRID_CELL_RIGHT_CLICK, self.gridClick)
-            self._the_data.Bind(wx.grid.EVT_GRID_CELL_LEFT_CLICK, self.gridClick)
-            self.topTable.Add(self._the_data, 0, wx.TOP, 0)
-            if self.platform == 'java':
-                self._the_data.HideCol(4)
-
-            self._the_data.Fit()
-            self._the_data.Layout()
-            self.Fit()
-            self.Layout()
-            self.parent.Layout()
+        self._the_data.Destroy()
+        self._the_data = wx.grid.Grid(self, size=self.FromDIP(wx.Size(540, 540)), style=5)
+        _fill_finder_grid(self, page)
+        self.topTable.Add(self._the_data, 0, wx.TOP, 0)
+        self._fit_results()
 
     def gridClick(self, event):
         try:
@@ -20772,71 +19563,11 @@ class FinderReplacer(wx.Frame):
         return OnClick
 
     def check_for_pages(self):
-        self.hide_the_row_with_cols()
-        pages = self.found_data.paginate(500)
-
-        if pages > 1:
-
-            self.p_label = wx.StaticText(self, label="Pages:")
-            self.lpage = wx.Choice(self, choices=[])
-            self.lpage.AppendItems([str(x) for x in range(1, pages + 1)])
-            self.lpage.Bind(wx.EVT_CHOICE, self.pageContol(None))
-            self.lpage.SetSelection(0)
-
-            self.c_label = wx.StaticText(self, label="Show Columns:         ")
-            self.hide_xyz = wx.CheckBox(self, label="X,Y,Z")
-            self.hide_block = wx.CheckBox(self, label="Block")
-            self.hide_extra = wx.CheckBox(self, label="Extra_block ")
-            self.hide_entity = wx.CheckBox(self, label="Entity Data")
-            self.hide_xyz.SetValue(True)
-            self.hide_block.SetValue(True)
-            self.hide_extra.SetValue(True)
-            self.hide_entity.SetValue(True)
-            if self.platform == 'java':
-                self.hide_extra.Hide()
-            self.hide_xyz.Bind(wx.EVT_CHECKBOX, self.hide_columns([0, 1, 2]))
-            self.hide_block.Bind(wx.EVT_CHECKBOX, self.hide_columns([3]))
-            self.hide_extra.Bind(wx.EVT_CHECKBOX, self.hide_columns([4]))
-            self.hide_entity.Bind(wx.EVT_CHECKBOX, self.hide_columns([5]))
-            self.above_grid.Add(self.c_label, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_xyz, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_block, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_extra, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_entity, 0, wx.LEFT, 0)
-
-            self.above_grid.Add(self.p_label, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.lpage, 0, wx.LEFT, 0)
-            self.above_grid.Fit(self)
-            self._sizer.Fit(self)
-            self._sizer.Layout()
-            self.pageContol(1)
-
-        else:
-
-            self.c_label = wx.StaticText(self, label="Show Columns: ")
-            self.hide_xyz = wx.CheckBox(self, label="X,Y,Z")
-            self.hide_block = wx.CheckBox(self, label="Block")
-            self.hide_extra = wx.CheckBox(self, label="Extra_block ")
-            self.hide_entity = wx.CheckBox(self, label="Entity Data")
-            self.hide_xyz.SetValue(True)
-            self.hide_block.SetValue(True)
-            self.hide_extra.SetValue(True)
-            self.hide_entity.SetValue(True)
-            if self.platform == 'java':
-                self.hide_extra.Hide()
-            self.hide_xyz.Bind(wx.EVT_CHECKBOX, self.hide_columns([0, 1, 2]))
-            self.hide_block.Bind(wx.EVT_CHECKBOX, self.hide_columns([3]))
-            self.hide_extra.Bind(wx.EVT_CHECKBOX, self.hide_columns([4]))
-            self.hide_entity.Bind(wx.EVT_CHECKBOX, self.hide_columns([5]))
-            self.above_grid.Add(self.c_label, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_xyz, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_block, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_extra, 0, wx.LEFT, 0)
-            self.above_grid.Add(self.hide_entity, 0, wx.LEFT, 0)
-            self.above_grid.Fit(self)
-            self._sizer.Fit(self)
-            self._sizer.Layout()
-            self.pageContol(1)
+        _add_finder_controls(self)
+        self.above_grid.Fit(self)
+        self._sizer.Fit(self)
+        self._sizer.Layout()
+        self.resetData(1)
 
     def select_the_blocks(self, _):
         def set_boxes():
@@ -21357,20 +20088,9 @@ class HardCodedSpawns(wx.Frame):
                 wx.OK | wx.ICON_INFORMATION,
             )
         else:
-            move_size = self.FromDIP(wx.Size(76, 32))
-            self._up = wx.Button(self, label="Up", size=move_size)
-            self._down = wx.Button(self, label="Down", size=move_size)
-            self._east = wx.Button(self, label="East", size=move_size)
-            self._west = wx.Button(self, label="West", size=move_size)
-            self._north = wx.Button(self, label="North", size=move_size)
-            self._south = wx.Button(self, label="South", size=move_size)
-
-            self._up.Bind(wx.EVT_BUTTON, self._boxUp("m"))
-            self._down.Bind(wx.EVT_BUTTON, self._boxDown("m"))
-            self._east.Bind(wx.EVT_BUTTON, self._boxEast("m"))
-            self._west.Bind(wx.EVT_BUTTON, self._boxWest("m"))
-            self._north.Bind(wx.EVT_BUTTON, self._boxNorth("m"))
-            self._south.Bind(wx.EVT_BUTTON, self._boxSouth("m"))
+            self._up, self._down, self._east, self._west, self._north, self._south = _selection_move_buttons(
+                self, self.FromDIP(wx.Size(76, 32)), lambda: self.control.GetValue()
+            )
 
             self.lbct = wx.StaticText(self, label="Step:")
             self.control = wx.SpinCtrl(
@@ -21740,74 +20460,6 @@ class HardCodedSpawns(wx.Frame):
             return level_wrapper.level_db
         else:
             return level_wrapper._level_manager._db
-
-    def _boxUp(self, v):
-        def OnClick(event):
-            sgs = []
-            print(self.control.GetValue())
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym + self.control.GetValue(), zm), (xx, yy + self.control.GetValue(), zz)))
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxDown(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym - self.control.GetValue(), zm), (xx, yy - self.control.GetValue(), zz)))
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxNorth(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym, zm - self.control.GetValue()), (xx, yy, zz - self.control.GetValue())))
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxSouth(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm, ym, zm + self.control.GetValue()), (xx, yy, zz + self.control.GetValue())))
-            if len(sgs) > 0:
-                self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxEast(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm + self.control.GetValue(), ym, zm), (xx + self.control.GetValue(), yy, zz)))
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
-
-    def _boxWest(self, v):
-        def OnClick(event):
-            sgs = []
-            for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                sgs.append(SelectionBox((xm - self.control.GetValue(), ym, zm), (xx - self.control.GetValue(), yy, zz)))
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
-
-        return OnClick
 
 class BufferWorldTool(wx.Frame):
     def __init__(self, parent, canvas, world, *args, **kw):
@@ -22493,32 +21145,18 @@ class PositionSelection(wx.Frame):
 
     def _move_box(self, mode, dx=0, dy=0, dz=0):
         def OnClick(event):
-            sgs = []
-
+            step = self.control.GetValue()
+            x, y, z = dx * step, -dy * step, dz * step
+            boxes = []
             for box in self.canvas.selection.selection_group.selection_boxes:
-                xx, yy, zz = box.max_x, box.max_y, box.max_z
-                xm, ym, zm = box.min_x, box.min_y, box.min_z
-                if mode == 'p':
-                    sgs.append(SelectionBox(
-                        (xm, ym, zm),
-                        (xx + dx * self.control.GetValue(), yy - dy * self.control.GetValue(),
-                         zz + dz * self.control.GetValue())
-                    ))
-                elif mode == 'n':
-                    sgs.append(SelectionBox(
-                        (xm + dx * self.control.GetValue(), ym + dy * self.control.GetValue(),
-                         zm + dz * self.control.GetValue()),
-                        (xx, yy, zz)
-                    ))
-                else:
-                    sgs.append(SelectionBox(
-                        (xm + dx * self.control.GetValue(), ym - dy * self.control.GetValue(),
-                         zm + dz * self.control.GetValue()),
-                        (xx + dx * self.control.GetValue(), yy - dy * self.control.GetValue(),
-                         zz + dz * self.control.GetValue())
-                    ))
-
-            self.canvas.selection.set_selection_group(SelectionGroup(sgs))
+                low = box.min
+                high = box.max
+                if mode != 'p':
+                    low = (box.min_x + x, box.min_y + (-y if mode == 'n' else y), box.min_z + z)
+                if mode != 'n':
+                    high = (box.max_x + x, box.max_y + y, box.max_z + z)
+                boxes.append(SelectionBox(low, high))
+            self.canvas.selection.set_selection_group(SelectionGroup(boxes))
 
         return OnClick
 
@@ -22544,6 +21182,8 @@ class PositionSelection(wx.Frame):
         def OnClick(event):
             group = self.canvas.selection.selection_group
             glist = list(group)
+            if not glist:
+                return
             x, y, z = glist[0].point_1
             xx, yy, zz = glist[-1].point_2
 
@@ -22619,7 +21259,6 @@ class SelectionOrganizer(wx.Frame):
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self._sizer)
 
-        self._initialize_ui()
         self._set_font_and_colors()
         self._create_controls()
         self._setup_layout()
@@ -22627,11 +21266,6 @@ class SelectionOrganizer(wx.Frame):
         self.Fit()
         self.Layout()
         self.Show(True)
-
-    def _initialize_ui(self):
-        self.Freeze()
-        self._sizer.Clear(True)
-        self.Thaw()
 
     def _set_font_and_colors(self):
         self.font = wx.Font(13, wx.FONTFAMILY_ROMAN, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
@@ -22734,32 +21368,19 @@ class SelectionOrganizer(wx.Frame):
         self._sizer.Add(self._location_data, 1, wx.EXPAND | wx.ALL, padding)
 
     def _gsel(self, _):
-        for box in self.canvas.selection.selection_group.selection_boxes:
-            newl = ""
-            if self._location_data.GetValue() != "":
-                newl = "\n"
-            print(str(box.min_z) + "," + str(box.min_y) + "," + str(box.min_z) + "," + str(box.max_x) + "," + str(
-                box.max_y) + "," + str(box.max_z))
-            self._location_data.SetValue(
-                self._location_data.GetValue() + newl + str(box.min_x) + "," + str(box.min_y) + "," + str(
-                    box.min_z) + "," + str(box.max_x) + "," + str(box.max_y) + "," + str(box.max_z))
-
-    def _getc(self):
-        print(str(self.canvas.selection.selection_group.selection_boxes).replace("(SelectionBox((", "").replace(")),)",
-                                                                                                                "")
-              .replace("(", "").replace(")", "").replace(" ", ""))
-        newl = ""
-        if self._location_data.GetValue() != "":
-            newl = "\n"
-        self._location_data.SetValue(
-            self._location_data.GetValue() + newl + str(self.canvas.selection.selection_group.selection_boxes).replace(
-                "(SelectionBox((", "").replace(")),)", "")
-            .replace("(", "").replace(")", "").replace(" ", ""))
+        rows = [
+            f"{box.min_x},{box.min_y},{box.min_z},{box.max_x},{box.max_y},{box.max_z}"
+            for box in self.canvas.selection.selection_group.selection_boxes
+        ]
+        if rows:
+            existing = self._location_data.GetValue()
+            if existing:
+                rows.insert(0, existing)
+            self._location_data.SetValue("\n".join(rows))
 
     def save_data(self, _):
-        pathto = ""
         fdlg = wx.FileDialog(self, "Export locations", "", "",
-                             f"txt (*.txt)|*.*", wx.FD_SAVE)
+                             "txt (*.txt)|*.*", wx.FD_SAVE)
         if fdlg.ShowModal() == wx.ID_OK:
             pathto = fdlg.GetPath()
         else:
@@ -22768,19 +21389,16 @@ class SelectionOrganizer(wx.Frame):
             pathto = pathto + ".txt"
         with open(pathto, "w") as tfile:
             tfile.write(self._location_data.GetValue())
-            tfile.close()
 
     def load_data(self, _):
-        pathto = ""
         fdlg = wx.FileDialog(self, "Import Locations", "", "",
-                             f"TXT x,y,z,x,y,z (*.txt)|*.*", wx.FD_OPEN)
+                             "TXT x,y,z,x,y,z (*.txt)|*.*", wx.FD_OPEN)
         if fdlg.ShowModal() == wx.ID_OK:
             pathto = fdlg.GetPath()
         else:
             return False
         with open(pathto, "r") as tfile:
             self._location_data.SetValue(tfile.read())
-            tfile.close()
 
     def merge(self, _):
         data = self._location_data.GetValue()
@@ -22789,7 +21407,7 @@ class SelectionOrganizer(wx.Frame):
         lenofr = len(result)
         cnt = 0
         new_data = ''
-        for i, x in enumerate(result):
+        for x in result:
             cnt += 1
             if cnt < 6:
                 new_data += str(int(x)) + ", "
@@ -22872,7 +21490,7 @@ class SelectionOrganizer(wx.Frame):
             step = 6
         else:
             step = 3
-        for i, x in enumerate(result):
+        for x in result:
             cnt += 1
             if cnt < step:
                 new_data += str(int(x)) + ", "
@@ -22884,11 +21502,9 @@ class SelectionOrganizer(wx.Frame):
                     break
         new_data = new_data[:-1]
         for d in new_data.split("\n"):
-
             if not self.chk.GetValue():
                 x, y, z, xx, yy, zz = d.split(",")
             else:
-
                 sx,sy,sz = map(int, self._area_size_for_point.GetValue().split(","))
 
                 x, y, z = map(int, d.split(","))
@@ -23559,8 +22175,7 @@ class Tools(wx.Dialog):
         setframes.Show()
 
     def position(self, _):
-        position_ = PositionSelection(self.parent, self.canvas, self.world)
-        position_.Show()
+        PositionSelection(self.parent, self.canvas, self.world)
 
     def force_blending(self, _):
         self.blening_window = BlendingWindow(self.parent, self.canvas, self.world)
